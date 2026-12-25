@@ -74,7 +74,7 @@ this module.
 """
 
 
-def _normalize_key_event(args: tuple) -> Any:
+def _normalize_key_event(args: tuple, pressed: bool | None = None) -> Any:
     """Build a DeviceEvent-like object from AT-SPI key-callback args.
 
     AT-SPI does NOT hand a registered key callback a single
@@ -84,10 +84,12 @@ def _normalize_key_event(args: tuple) -> Any:
       * add_key_watcher (AtspiKeyCallback, AT-SPI < 2.60)
             (device, pressed, keycode, keysym, modifiers, text)
       * "key-pressed" / "key-released" GObject signal (AT-SPI >= 2.60)
-            (device, keycode, keysym, modifiers, timestamp, text)
+            (device, keycode, keysym, modifiers, text)
 
     The two shapes are told apart by whether the second positional arg
-    is the boolean `pressed` flag. The returned object mirrors the
+    is the boolean `pressed` flag. The signals carry no such flag, so
+    their handlers pass `pressed` for the signal that fired; without
+    it a signal event counts as a press. The returned object mirrors the
     attribute names of Atspi.DeviceEvent (id, hw_code, modifiers,
     event_string, is_text) plus a convenience `pressed` flag, so
     callbacks written against a real DeviceEvent keep working.
@@ -95,11 +97,11 @@ def _normalize_key_event(args: tuple) -> Any:
 
     rest = list(args[1:])  # drop the leading device / GObject instance
     if rest and isinstance(rest[0], bool):
-        pressed = rest[0]
+        pressed = rest[0] if pressed is None else pressed
         keycode, keysym, modifiers = (rest[1:4] + [0, 0, 0])[:3]
         text = next((v for v in rest[4:] if isinstance(v, str)), "")
     else:
-        pressed = True
+        pressed = True if pressed is None else pressed
         keycode, keysym, modifiers = (rest[0:3] + [0, 0, 0])[:3]
         text = next((v for v in rest[3:] if isinstance(v, str)), "")
     return SimpleNamespace(
@@ -198,8 +200,9 @@ class KeysetGrab:
         Returns True on success; False if Atspi is unavailable or
         the registration raised.
 
-        The callback receives an `Atspi.DeviceEvent` and should
-        return truthy to consume the event. Per AT-SPI semantics,
+        The callback receives an object with `Atspi.DeviceEvent`'s
+        attribute names (id, hw_code, modifiers, event_string, is_text)
+        plus `pressed`, and should return truthy to consume the event. Per AT-SPI semantics,
         consumed events are not delivered to the focused
         application.
         """
@@ -219,17 +222,19 @@ class KeysetGrab:
         # underlying callback is the practical mechanism.
         self._registered_callback = callback
 
-        def _wrapper(*args: Any) -> bool:
+        def _make_wrapper(pressed: bool | None) -> Callable[..., bool]:
             # AT-SPI invokes this with the key fields spread out
-            # positionally (device, pressed, keycode, keysym, modifiers,
-            # text), NOT as a single DeviceEvent. Accepting *args and
-            # normalizing is what stops the "takes 1 positional argument
-            # but 6 were given" TypeError that otherwise fires on every
-            # grabbed keystroke and breaks key handling.
-            try:
-                return bool(callback(_normalize_key_event(args)))
-            except Exception:  # pylint: disable=broad-except
-                return False
+            # positionally, NOT as a single DeviceEvent. Accepting *args
+            # and normalizing is what stops the "takes 1 positional
+            # argument but 6 were given" TypeError that otherwise fires
+            # on every grabbed keystroke and breaks key handling.
+            def _wrapper(*args: Any) -> bool:
+                try:
+                    return bool(callback(_normalize_key_event(args, pressed)))
+                except Exception:  # pylint: disable=broad-except
+                    return False
+
+            return _wrapper
 
         # Attach via the device's key-pressed / key-released signals
         # if available (AT-SPI >= 2.60); otherwise fall back to the
@@ -238,10 +243,10 @@ class KeysetGrab:
         try:
             atspi_version = Atspi.get_version()  # pylint: disable=no-value-for-parameter
             if atspi_version[0] > 2 or atspi_version[1] >= 60:
-                self._device.connect("key-pressed", _wrapper)
-                self._device.connect("key-released", _wrapper)
+                self._device.connect("key-pressed", _make_wrapper(True))
+                self._device.connect("key-released", _make_wrapper(False))
             else:
-                self._device.add_key_watcher(_wrapper)
+                self._device.add_key_watcher(_make_wrapper(None))
             return True
         except Exception:  # pylint: disable=broad-except
             return False
