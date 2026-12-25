@@ -34,6 +34,7 @@ exit time we swallow errors so the rest of teardown can complete.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable
 
 
@@ -71,6 +72,45 @@ won't see it) or falsy to pass through. The "consume" semantics
 here come from the underlying AT-SPI grab, not from any logic in
 this module.
 """
+
+
+def _normalize_key_event(args: tuple) -> Any:
+    """Build a DeviceEvent-like object from AT-SPI key-callback args.
+
+    AT-SPI does NOT hand a registered key callback a single
+    Atspi.DeviceEvent -- it passes the key fields positionally, and the
+    layout differs by API:
+
+      * add_key_watcher (AtspiKeyCallback, AT-SPI < 2.60)
+            (device, pressed, keycode, keysym, modifiers, text)
+      * "key-pressed" / "key-released" GObject signal (AT-SPI >= 2.60)
+            (device, keycode, keysym, modifiers, timestamp, text)
+
+    The two shapes are told apart by whether the second positional arg
+    is the boolean `pressed` flag. The returned object mirrors the
+    attribute names of Atspi.DeviceEvent (id, hw_code, modifiers,
+    event_string, is_text) plus a convenience `pressed` flag, so
+    callbacks written against a real DeviceEvent keep working.
+    """
+
+    rest = list(args[1:])  # drop the leading device / GObject instance
+    if rest and isinstance(rest[0], bool):
+        pressed = rest[0]
+        keycode, keysym, modifiers = (rest[1:4] + [0, 0, 0])[:3]
+        text = next((v for v in rest[4:] if isinstance(v, str)), "")
+    else:
+        pressed = True
+        keycode, keysym, modifiers = (rest[0:3] + [0, 0, 0])[:3]
+        text = next((v for v in rest[3:] if isinstance(v, str)), "")
+    return SimpleNamespace(
+        pressed=bool(pressed),
+        id=keysym,
+        hw_code=keycode,
+        modifiers=modifiers,
+        event_string=text or "",
+        is_text=bool(text),
+        timestamp=0,
+    )
 
 
 class KeysetGrab:
@@ -179,9 +219,15 @@ class KeysetGrab:
         # underlying callback is the practical mechanism.
         self._registered_callback = callback
 
-        def _wrapper(event: Any) -> bool:
+        def _wrapper(*args: Any) -> bool:
+            # AT-SPI invokes this with the key fields spread out
+            # positionally (device, pressed, keycode, keysym, modifiers,
+            # text), NOT as a single DeviceEvent. Accepting *args and
+            # normalizing is what stops the "takes 1 positional argument
+            # but 6 were given" TypeError that otherwise fires on every
+            # grabbed keystroke and breaks key handling.
             try:
-                return bool(callback(event))
+                return bool(callback(_normalize_key_event(args)))
             except Exception:  # pylint: disable=broad-except
                 return False
 
