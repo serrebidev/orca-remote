@@ -225,7 +225,10 @@ worker thread. The GLib thread only resolves `(key name, evdev code)`
 from the keysym (`resolve_keysym`, which touches GDK) and queues the
 event; the queue preserves press/release order. The backend that worked
 is remembered and tried first, but every key can fall through to the
-next one.
+next one. A failed backend is skipped for 10 seconds, except the portal,
+which waits for the next connect because it asks for consent. A key that
+no backend took goes back to `_synth` for the controller path, so a
+release is never lost between the two.
 
 The chosen backend is logged once (`key injection backend: <name>`),
 and the "no external backend available" case is logged once before

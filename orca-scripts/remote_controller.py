@@ -8,18 +8,14 @@ import os
 import threading
 import time
 from logging import getLogger
+from orca_remote_debug import dbg
 log = getLogger('remote_controller')
 
 from local_machine import LocalMachine
 
-_DBG_LOG = os.path.expanduser("~/.local/share/orca/orca-remote-debug.log")
 
 def _dbg(msg):
-    try:
-        with open(_DBG_LOG, "a") as f:
-            f.write("[%.3f] RC: %s\n" % (time.time(), msg))
-    except Exception:
-        pass
+    dbg("RC: %s" % msg)
 
 # Audio cue definitions: list of (frequency_hz, duration_ms) tuples
 CUES = {
@@ -144,6 +140,10 @@ class RemoteController:
 
     def push_clipboard(self):
         """Send local clipboard text to remote machine."""
+        if not self.transport.connected:
+            if self.speech_callback:
+                self.speech_callback("Not connected; clipboard not sent")
+            return
         text = self.local_machine.get_clipboard_text()
         if text:
             self.transport.send(type="set_clipboard_text", text=text)
@@ -199,8 +199,12 @@ class RemoteController:
                         'connection_type': conn_type
                     }
             log.info("Clients in channel: %d" % len(self.connected_clients))
+        else:
+            for client_id in user_ids or []:  # relays that do not list roles
+                self.connected_clients[client_id] = {'connection_type': None}
 
-    def _on_client_joined(self, client=None, **kwargs):
+    def _on_client_joined(self, client=None, user_id=None, **kwargs):
+        client = client or {'id': user_id}
         if client:
             client_id = client.get('id')
             conn_type = client.get('connection_type')
@@ -217,17 +221,26 @@ class RemoteController:
                     else:
                         self.speech_callback("Client connected")
 
-    def _on_client_left(self, client=None, **kwargs):
-        if client:
-            client_id = client.get('id')
-            if client_id and client_id in self.connected_clients:
-                del self.connected_clients[client_id]
-                log.info("Client left: %s" % client_id)
-                self._play_cue("client_disconnected")
+    def _on_client_left(self, client=None, user_id=None, **kwargs):
+        client_id = client.get('id') if client else user_id
+        if client_id and client_id in self.connected_clients:
+            del self.connected_clients[client_id]
+            log.info("Client left: %s" % client_id)
+            self._play_cue("client_disconnected")
+            # It may have left mid-chord and never sends its releases.
+            self.local_machine.release_all_keys()
+            if self.control_state == self.REMOTE and not self.has_controlled_client:
+                self.toggle_control()
 
     def _on_ping(self, **kwargs):
         # Ping is just a keep-alive, no response needed
         pass
+
+    @property
+    def has_controlled_client(self):
+        """True when a peer can take our keys. Old relays do not name roles."""
+        return any(client.get('connection_type') != "master"
+                   for client in list(self.connected_clients.values()))
 
     # ---- Error/Info Handlers ----
 
@@ -263,15 +276,23 @@ class RemoteController:
         self.local_machine.speak(sequence=sequence, priority=priority)
 
     def _on_remote_cancel(self, **kwargs):
+        if self.transport.connection_type != "master":
+            return
         self.local_machine.cancel_speech()
 
     def _on_remote_pause_speech(self, switch=None, **kwargs):
+        if self.transport.connection_type != "master":
+            return
         self.local_machine.pause_speech(switch=switch)
 
     def _on_remote_tone(self, hz=None, length=None, left=50, right=50, **kwargs):
+        if self.transport.connection_type != "master":
+            return
         self.local_machine.beep(hz=hz, length=length, left=left, right=right)
 
     def _on_remote_wave(self, fileName=None, **kwargs):
+        if self.transport.connection_type != "master":
+            return
         self.local_machine.play_wave(fileName=fileName)
 
     def _on_remote_index(self, index=None, **kwargs):
@@ -283,7 +304,7 @@ class RemoteController:
     def _on_remote_key(self, key_name=None, pressed=None, modifiers=None,
                        vk_code=None, scan_code=None, extended=None, **kwargs):
         if pressed is None:
-            _dbg("_on_remote_key: pressed is None, dropping (kwargs=%s)" % kwargs)
+            _dbg("_on_remote_key: pressed is None, dropping")
             return
         if self.transport.connection_type != "slave":
             return  # another controller's keys are not meant for us
@@ -298,6 +319,8 @@ class RemoteController:
     # ---- Incoming Braille ----
 
     def _on_remote_braille_display(self, cells=None, **kwargs):
+        if self.transport.connection_type != "master":
+            return
         self.local_machine.braille_display(cells=cells)
 
     def _on_remote_braille_input(self, **kwargs):

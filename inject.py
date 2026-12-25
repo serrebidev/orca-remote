@@ -28,6 +28,7 @@ import queue
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from typing import Any, Callable
 
@@ -93,6 +94,10 @@ def _load_gio() -> "tuple[Any, Any]":
     from gi.repository import Gio, GLib  # pylint: disable=import-outside-toplevel
 
     return GLib, Gio
+
+
+# How long a failed xdotool or ydotool is skipped before trying it again.
+_RETRY_FAILED_SECONDS = 10.0
 
 
 class _PortalKeyboard:
@@ -313,20 +318,51 @@ class _PortalKeyboard:
 class KeyInjector:
     """Runs key injection off the GLib thread, picking a working backend."""
 
-    def __init__(self, log: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        log: Callable[[str], None],
+        fallback: "Callable[[int, bool], None] | None" = None,
+    ) -> None:
         self._log = log
+        # Gets each key no backend took, on the worker thread. Without it
+        # a release lost here would leave the key held down.
+        self._fallback = fallback
         self._queue: "queue.Queue[tuple[int, bool, str | None, int | None]]" = queue.Queue()
         self._thread: threading.Thread | None = None
         self._portal = _PortalKeyboard(log)
         self._backend: str | None = None
-        # Backends that failed this session. These failures are
-        # persistent (ydotoold not running, portal absent, no uinput),
-        # so retrying them on every key would add their timeout to every
-        # keystroke before the next backend gets a turn.
-        self._failed: set[str] = set()
-        # True once every backend failed; the caller should stop
-        # preferring this module and use the controller instead.
-        self.exhausted = False
+        # Backend -> when it last failed. Most failures persist (ydotoold
+        # not running, no uinput), so retrying on every key would add a
+        # timeout to every keystroke; but one slow xdotool call must not
+        # end remote typing for good, so they are retried after a pause.
+        self._failed: dict[str, float] = {}
+        self._exhausted = False
+
+    @property
+    def exhausted(self) -> bool:
+        """True while no backend works; the caller should use the controller."""
+
+        return self._exhausted and not any(
+            self._available(backend) for backend in self._order()
+        )
+
+    def reset(self) -> None:
+        """Forget failures: the user connected again and may have fixed them.
+
+        A working portal session is kept, so nobody is asked twice.
+        """
+
+        if "portal" in self._failed or self._portal.denied or self._portal.unavailable:
+            self._portal = _PortalKeyboard(self._log)
+        self._failed = {}
+        self._exhausted = False
+
+    def _order(self) -> "list[str]":
+        order = list(_WAYLAND_BACKENDS if is_wayland_session() else _XORG_BACKENDS)
+        if self._backend in order:
+            order.remove(self._backend)
+            order.insert(0, self._backend)
+        return order
 
     def send(self, keysym: int, pressed: bool, name: "str | None" = None,
              evdev: "int | None" = None) -> None:
@@ -347,18 +383,15 @@ class KeyInjector:
         while True:
             keysym, pressed, name, evdev = self._queue.get()
             try:
-                if not self._dispatch(keysym, pressed, name, evdev):
-                    self.exhausted = True
+                self._exhausted = not self._dispatch(keysym, pressed, name, evdev)
+                if self._exhausted and self._fallback is not None:
+                    self._fallback(keysym, pressed)
             except Exception as error:  # pylint: disable=broad-except
                 self._log(f"key injection failed: {error}")
 
     def _dispatch(self, keysym: int, pressed: bool, name: "str | None",
                   evdev: "int | None") -> bool:
-        order = list(_WAYLAND_BACKENDS if is_wayland_session() else _XORG_BACKENDS)
-        if self._backend in order:
-            order.remove(self._backend)
-            order.insert(0, self._backend)
-
+        order = self._order()
         usable = [
             backend for backend in order
             if self._usable(backend, name, evdev)
@@ -376,21 +409,21 @@ class KeyInjector:
             return False
 
         for backend in usable:
+            # Try twice: a lost release would leave the key held down.
             if backend == "xdotool":
-                ok = self._send_xdotool(name, pressed)
+                ok = self._send_xdotool(name, pressed) or self._send_xdotool(name, pressed)
             elif backend == "ydotool":
-                ok = self._send_ydotool(evdev, pressed)
+                ok = self._send_ydotool(evdev, pressed) or self._send_ydotool(evdev, pressed)
             else:
                 ok = self._portal.send(keysym, pressed)
             if ok:
+                self._failed.pop(backend, None)
                 if self._backend != backend:
                     self._backend = backend
                     self._log(f"key injection backend: {backend}")
                 return True
-            self._failed.add(backend)
-            self._log(
-                f"key injection: {backend} failed; not trying it again this session"
-            )
+            self._failed[backend] = time.monotonic()
+            self._log(f"key injection: {backend} failed")
         return any(self._available(backend) for backend in order)
 
     def _usable(self, backend: str, name: "str | None", evdev: "int | None") -> bool:
@@ -399,7 +432,12 @@ class KeyInjector:
         return self._available(backend)
 
     def _available(self, backend: str) -> bool:
-        if backend in self._failed:
+        failed_at = self._failed.get(backend)
+        if failed_at is not None and (
+            # Retrying the portal would ask for consent again; reset() does.
+            backend == "portal"
+            or time.monotonic() - failed_at < _RETRY_FAILED_SECONDS
+        ):
             return False
         if backend != "portal":
             return shutil.which(backend) is not None

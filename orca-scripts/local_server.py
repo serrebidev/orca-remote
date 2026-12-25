@@ -19,10 +19,11 @@ import threading
 import time
 import secrets
 from logging import getLogger
+from orca_remote_debug import dbg
+from transport import _enable_keepalive
 
 log = getLogger('local_server')
 
-_DBG_LOG = os.path.expanduser("~/.local/share/orca/orca-remote-debug.log")
 
 # Seconds a new connection gets to finish the TLS handshake.
 HANDSHAKE_TIMEOUT = 10.0
@@ -33,11 +34,7 @@ SEND_TIMEOUT = 10.0
 MAX_LINE = 8 * 1024 * 1024
 
 def _dbg(msg):
-    try:
-        with open(_DBG_LOG, "a") as f:
-            f.write("[%.3f] SRV: %s\n" % (time.time(), msg))
-    except Exception:
-        pass
+    dbg("SRV: %s" % msg)
 
 
 def _ensure_ssl_cert():
@@ -202,10 +199,11 @@ class _Client:
         try:
             obj = json.loads(line)
         except Exception:
-            _dbg("client %s: bad JSON: %r" % (self.client_id, line[:80]))
+            obj = None
+        if not isinstance(obj, dict):
+            _dbg("client %s: dropped a malformed line" % self.client_id)
             return
         msg_type = obj.pop("type", None)
-        _dbg("client %s (addr=%s): msg type=%r" % (self.client_id, self.addr, msg_type))
         if msg_type == "protocol_version":
             pass  # Accept any version
         elif msg_type == "join":
@@ -265,8 +263,9 @@ class LocalRelayServer:
         server.stop()
     """
 
-    def __init__(self, port):
+    def __init__(self, port, on_error=None):
         self.port = port
+        self._on_error = on_error  # called with a sentence to speak
         self._lock = threading.Lock()
         self._channels = {}   # channel -> [_Client, ...]
         self._clients = {}    # client_id -> _Client
@@ -290,22 +289,35 @@ class LocalRelayServer:
 
     def stop(self):
         """Stop the relay server and close all connections."""
-        self._running = False
-        sock = self._server_sock
-        if sock:
+        with self._lock:
+            self._running = False
+            open_socks = [client.sock for client in self._clients.values()]
+        if self._server_sock is not None:
+            open_socks.append(self._server_sock)
+        for sock in open_socks:
+            # shutdown() wakes the thread that owns the socket; it closes it.
             try:
-                sock.close()
+                sock.shutdown(socket.SHUT_RDWR)
             except Exception:
                 pass
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)  # so the port is free again
         log.info("LocalRelayServer stopped")
 
     # ---- internal ----
+
+    def _fail(self, message):
+        log.error(message)
+        self._running = False
+        if self._on_error is not None:
+            self._on_error(message)
 
     def _serve(self):
         try:
             cert, key = _ensure_ssl_cert()
         except RuntimeError as exc:
             log.error(str(exc))
+            self._fail("Could not start local server: no certificate")
             return
 
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -313,8 +325,11 @@ class LocalRelayServer:
             ctx.load_cert_chain(cert, key)
         except Exception as exc:
             log.error("SSL cert load failed: %s" % exc)
+            self._fail("Could not start local server: bad certificate")
             return
 
+        if not self._running:
+            return  # stopped while the certificate was being made
         # Prefer a dual-stack IPv6 socket (IPV6_V6ONLY=0) so the server
         # accepts connections on all interfaces over both IPv4 and IPv6.
         # Fall back to IPv4-only if IPv6 is unavailable on this system.
@@ -336,6 +351,7 @@ class LocalRelayServer:
             raw.listen(10)
         except OSError as exc:
             log.error("Cannot bind to port %d: %s" % (self.port, exc))
+            self._fail("Could not start local server on port %d" % self.port)
             raw.close()
             return
 
@@ -372,6 +388,7 @@ class LocalRelayServer:
         """TLS-wrap one accepted socket, then run its read loop."""
         try:
             conn.settimeout(HANDSHAKE_TIMEOUT)
+            _enable_keepalive(conn)
             ssl_conn = ctx.wrap_socket(conn, server_side=True)
             ssl_conn.settimeout(SEND_TIMEOUT)
         except Exception as exc:
@@ -381,11 +398,10 @@ class LocalRelayServer:
             except Exception:
                 pass
             return
-        if not self._running:
-            ssl_conn.close()
-            return
-
         with self._lock:
+            if not self._running:
+                ssl_conn.close()
+                return
             client_id = self._next_id
             self._next_id += 1
             client = _Client(ssl_conn, addr, client_id, self)

@@ -187,9 +187,7 @@ def build_settings_dialog(
         try:
             port_value = int(port_entry.get_text().strip())
         except ValueError:
-            port_value = int(
-                initial.get(SETTING_PORT, DEFAULT_SETTINGS[SETTING_PORT])
-            )
+            port_value = 0  # the caller says so and keeps the old port
 
         role_id = role_combo.get_active_id() or ROLE_CLIENT
         if role_id not in (ROLE_CLIENT, ROLE_HOST):
@@ -370,6 +368,8 @@ def build_trust_dialog(
         modal=True,
     )
     dialog.set_title(title)
+    # GTK names message dialogs "Question" or "Warning"; Orca reads that.
+    dialog.get_accessible().set_name(title)
     dialog.format_secondary_text(secondary)
     dialog.add_button(cancel_label, Gtk.ResponseType.CANCEL)
     dialog.add_button(trust_label, Gtk.ResponseType.OK)

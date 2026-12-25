@@ -6,12 +6,14 @@ import importlib.util
 import json
 import socket
 import ssl
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
 _PATH = Path(__file__).resolve().parent.parent / "orca-scripts" / "local_server.py"
+sys.path.insert(0, str(_PATH.parent))
 
 
 def _load():
@@ -112,3 +114,40 @@ def test_relay_names_the_sender_and_protects_its_key(tmp_path, monkeypatch):
             tls.close()
     finally:
         server.stop()
+
+
+def test_stop_ends_sessions_frees_the_port_and_a_busy_port_is_reported():
+    mod = _load()
+    port = _free_port()
+    server = mod.LocalRelayServer(port)
+    server.start()
+    _wait_listening(port, time.monotonic() + 15)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    peer = ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=3))
+    peer.sendall(b'[]\nnull\n{\n{"type":"join","channel":"t"}\n')
+    assert b"channel_joined" in peer.recv(4096)
+
+    errors = []
+    second = mod.LocalRelayServer(port, on_error=errors.append)
+    second.start()
+    second._thread.join(5)
+    assert errors == ["Could not start local server on port %d" % port]
+    assert second._running is False
+
+    server.stop()
+    try:
+        assert peer.recv(4096) == b""
+    except OSError:
+        pass  # reset instead of a clean close
+    peer.close()
+
+    errors.clear()
+    second.start()  # the same port, straight away
+    try:
+        _wait_listening(port, time.monotonic() + 5)
+        assert errors == []
+        assert _tls_join(port)["type"] == "channel_joined"
+    finally:
+        second.stop()

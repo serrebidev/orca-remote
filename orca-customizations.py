@@ -25,15 +25,7 @@ from serializer import JSONSerializer
 from transport import RelayTransport
 from remote_controller import RemoteController
 
-_DBG_LOG = os.path.expanduser("~/.local/share/orca/orca-remote-debug.log")
-
-def _dbg(msg):
-    try:
-        with open(_DBG_LOG, "a") as f:
-            import time
-            f.write("[%.3f] %s\n" % (time.time(), msg))
-    except Exception:
-        pass
+from orca_remote_debug import dbg as _dbg
 
 # ---- X11 keyval name → Windows VK code ----
 # Maps Gdk keyval_name strings to (vk_code, scan_code, extended).
@@ -209,22 +201,6 @@ def _speak_message_idle_cb(text):
 
 controller = RemoteController(transport, speech_callback=_speak_message)
 
-
-# ---- Connection Thread ----
-# Only auto-connect when the installer was given real connection
-# details. Otherwise the user connects via the connect dialog
-# (Orca+Alt+PageUp).
-
-if ORCA_REMOTE_AUTO_CONNECT:
-    def _log_transport_connected():
-        _dbg("transport connected: %s" % (transport.address,))
-
-    transport.callback_manager.register_callback(
-        'transport_connected', _log_transport_connected)
-
-    # The connector thread retries; transport.run() alone gave up for good
-    # when the network was not ready yet or the link dropped.
-    transport.reconnector_thread.start()
 
 # ---- Patch Orca Speech Functions (Slave: forward local speech to remote) ----
 
@@ -637,6 +613,9 @@ def _toggle_remote_control(script=None, inputEvent=None):
         # Grabbing the keyboard now would send every key nowhere.
         _speak_message("Not connected")
         return True
+    if not controller.controlling_remote and not controller.has_controlled_client:
+        _speak_message("No controlled machine is connected")
+        return True
     controller.toggle_control()
     _dbg("toggle_remote_control: now controlling_remote=%s transport.connected=%s" % (
         controller.controlling_remote, controller.transport.connected))
@@ -649,14 +628,90 @@ def _connection_lost_idle_cb():
     return False
 
 
-def _on_connection_lost():
+def _on_connection_lost(**kwargs):
     # Runs on the transport thread, after the controller went back to
     # local. Without this the keyboard stayed grabbed on a dead link.
     from gi.repository import GLib
     GLib.idle_add(_connection_lost_idle_cb)
 
 
+def _on_client_left(**kwargs):
+    # The controller goes back to local when nobody is left to control.
+    if not controller.controlling_remote:
+        _on_connection_lost()
+
+
 transport.callback_manager.register_callback('transport_disconnected', _on_connection_lost)
+transport.callback_manager.register_callback('msg_client_left', _on_client_left)
+
+
+def _on_certificate_remembered(address):
+    _speak_message("First connection to %s. Its certificate was remembered." % address[0])
+
+
+def _on_certificate_changed(address, seen):
+    from gi.repository import GLib
+    GLib.idle_add(_ask_changed_certificate, address, seen)
+
+
+def _ask_changed_certificate(address, seen):
+    """Nothing was sent. Ask whether to trust the server's new certificate."""
+    import time
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+    title = "Orca Remote: server certificate changed"
+    dialog = Gtk.MessageDialog(
+        message_type=Gtk.MessageType.WARNING,
+        buttons=Gtk.ButtonsType.NONE,
+        text="The certificate of %s port %s has changed." % address,
+        modal=True,
+    )
+    dialog.set_title(title)
+    dialog.get_accessible().set_name(title)
+    dialog.format_secondary_text(
+        "This is normal when the certificate was renewed. It can also mean "
+        "someone is intercepting the connection. Trust it only if you expected "
+        "this change or checked it with the server's owner.\n\nSHA-256: %s" % seen)
+    dialog.add_button("_Stay disconnected", Gtk.ResponseType.CANCEL)
+    dialog.add_button("_Trust new certificate", Gtk.ResponseType.OK)
+    dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+    def on_response(_dialog, response):
+        _dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            _speak_message("Not connected. The certificate was not trusted.")
+        elif transport.address == address:
+            transport.trust_certificate(address, seen)
+            transport.reconnect(address, transport.channel)
+
+    dialog.connect("response", on_response)
+    dialog.show_all()
+    dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).grab_focus()
+    dialog.present_with_time(int(time.time()))
+    return False
+
+
+transport.callback_manager.register_callback(
+    'transport_certificate_remembered', _on_certificate_remembered)
+transport.callback_manager.register_callback(
+    'transport_certificate_changed', _on_certificate_changed)
+
+# ---- Connection Thread ----
+# Only auto-connect when the installer was given real connection
+# details. Otherwise the user connects via the connect dialog
+# (Orca+Alt+PageUp).
+
+if ORCA_REMOTE_AUTO_CONNECT:
+    def _log_transport_connected():
+        _dbg("transport connected: %s" % (transport.address,))
+
+    transport.callback_manager.register_callback(
+        'transport_connected', _log_transport_connected)
+
+    # The connector thread retries; transport.run() alone gave up for good
+    # when the network was not ready yet or the link dropped.
+    transport.reconnector_thread.start()
 
 _local_server = None
 
@@ -668,7 +723,7 @@ def _start_local_server(port):
         from local_server import LocalRelayServer
         if _local_server is not None:
             _local_server.stop()
-        _local_server = LocalRelayServer(port=port)
+        _local_server = LocalRelayServer(port=port, on_error=_speak_message)
         _local_server.start()
         _dbg("Local relay server started on port %d" % port)
     except Exception:
@@ -690,6 +745,9 @@ def _show_connect_dialog(script=None, inputEvent=None):
     def _do_connect(result):
         if result is None:
             _speak_message("Connection cancelled")
+            return
+        if "error" in result:
+            _speak_message("Not connected. %s" % result["error"])
             return
         conn_type = result["connection_type"]
         server_mode = result["server_mode"]

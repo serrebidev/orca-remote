@@ -210,6 +210,8 @@ class ConnectDialog:
             if valid:
                 try:
                     port = int(port_text)
+                    if not 0 < port < 65536:
+                        raise ValueError
                     self.result = {
                         "host": host,
                         "port": port,
@@ -218,7 +220,9 @@ class ConnectDialog:
                         "server_mode": server_mode,
                     }
                 except ValueError:
-                    pass
+                    self.result = {"error": "Port must be a number from 1 to 65535"}
+            else:
+                self.result = {"error": "Fill in every field to connect"}
 
         dialog.destroy()
         return self.result

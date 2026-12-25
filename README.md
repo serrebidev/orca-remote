@@ -214,8 +214,9 @@ Legacy shortcuts:
 
 Use the modern extension when possible. The legacy path exists for older Orca installations and compatibility testing.
 
-The legacy transport encrypts traffic but does not verify the relay certificate.
-Use the modern extension's fingerprint pinning when relay authentication is required.
+The legacy transport accepts a certificate that is valid for the server's name. It remembers any other certificate the first time it connects, without asking, and says so. If that certificate later changes, it sends nothing until you choose to trust the new one. Remembered certificates are in `~/.local/share/orca/orca-remote-known-servers.json`.
+
+The first connection is therefore not verified. The modern extension shows the fingerprint and asks before it sends anything.
 
 ## Run and test from source
 

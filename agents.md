@@ -46,6 +46,7 @@ orca-scripts/
   connect_dialog.py             Legacy GTK connect dialog
   callback_manager.py           Event dispatcher
   serializer.py                 JSON newline framing
+  orca_remote_debug.py          Shared debug log, size-limited; never log content
   local_server.py               Built-in legacy relay server
 ```
 
@@ -236,7 +237,7 @@ What a WSLg session *can* verify:
   `REMOTE: inbound speech dropped (<reason>)`.
 - Transport behaviour against `orca-scripts/local_server.py` (relay)
   with `tests/fake_master.py` or a small peer script as the observer;
-  the relay logs every inbound frame to
+  the relay logs joins and malformed lines (not message content) to
   `~/.local/share/orca/orca-remote-debug.log`.
 - Grabs (`REMOTE: master grab active (orca device): N held, M refused`).
 

@@ -57,6 +57,10 @@ X server.
   slave's lock state follows the slave's keyboard regardless of
   master's layout. One extra tap clears any accidental lock.
 
+- 0.10.2: Caps Lock is held, not tapped, while the slave's Orca uses it
+  as the Orca modifier, so Caps+H works. Orca has disabled its locking
+  by then. In every other case it is still a tap.
+
 **Recovery if it ever happens again.** Tap the offending lock key
 once on the slave's local keyboard — that toggles the X-server
 state. If you can't reach the slave (VM is wedged): hard restart
@@ -158,6 +162,10 @@ The chosen backend is logged once as
 `REMOTE: key injection backend: <name>`. If nothing works you see
 `REMOTE: key injection: no external backend available ...` and the
 extension falls back to XTEST.
+
+A backend that fails is skipped for 10 seconds, then tried again. A
+refused or missing portal is tried again when you connect. If no backend
+works, Orca Remote says "remote keys may not work on this machine".
 
 What to check when keys still do not arrive:
 

@@ -305,6 +305,9 @@ class RemoteTransport:
                 asyncio.open_connection(
                     self._host, self._port,
                     ssl=_make_ssl_context(),
+                    # Try IPv4 soon when IPv6 is broken, instead of
+                    # spending the whole timeout on it.
+                    happy_eyeballs_delay=0.25,
                     # Bigger-than-default StreamReader buffer so a
                     # legitimately large speak/braille frame doesn't trip
                     # LimitOverrunError. See _READ_LIMIT comment for sizing.

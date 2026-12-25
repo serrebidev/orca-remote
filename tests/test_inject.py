@@ -251,3 +251,48 @@ def test_one_unmappable_key_does_not_exhaust_the_injector(monkeypatch):
     injector._send_ydotool.assert_not_called()
     assert injector._dispatch(0x61, True, "a", 30)
     injector._send_ydotool.assert_called_once_with(30, True)
+
+
+def test_a_backend_that_failed_is_tried_again_later(monkeypatch):
+    mod = _load_inject()
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+    monkeypatch.setattr(mod.shutil, "which", lambda name: name if name == "xdotool" else None)
+    now = [100.0]
+    monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
+    injector, _log = _injector(mod)
+    injector._portal.unavailable = True
+
+    injector._send_xdotool.side_effect = [False, True]  # one hiccup: same key again
+    assert injector._dispatch(0x61, False, "a", 30)
+
+    injector._send_xdotool.side_effect = None
+    injector._send_xdotool.return_value = False
+    injector._exhausted = not injector._dispatch(0x61, True, "a", 30)
+    assert injector.exhausted
+    injector._send_xdotool.return_value = True
+    now[0] += mod._RETRY_FAILED_SECONDS
+    assert not injector.exhausted
+    assert injector._dispatch(0x61, True, "a", 30)
+
+
+def test_reset_keeps_a_working_portal_and_replaces_a_refused_one():
+    mod = _load_inject()
+    injector, _log = _injector(mod)
+    portal = injector._portal
+    portal.denied = portal.unavailable = False
+    injector.reset()
+    assert injector._portal is portal
+    portal.denied = True
+    injector.reset()
+    assert injector._portal is not portal
+
+
+def test_a_key_no_backend_took_goes_to_the_fallback(monkeypatch):
+    mod = _load_inject()
+    monkeypatch.setattr(mod.shutil, "which", lambda _name: None)
+    taken = mod.queue.Queue()
+    injector = mod.KeyInjector(mock.Mock(), lambda *key: taken.put(key))
+    injector._portal.unavailable = True
+    injector.send(0x61, False, name="a", evdev=30)
+    assert taken.get(timeout=5) == (0x61, False)

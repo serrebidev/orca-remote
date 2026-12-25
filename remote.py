@@ -181,10 +181,13 @@ _STICKY_KEYSYMS: frozenset[int] = frozenset({
     0xfe04,          # ISO_Level5_Shift
     0xff63,          # Insert       (Orca mod, desktop layout)
     0xff9e,          # KP_Insert    (Orca mod, numpad variant)
-    # Caps_Lock stays a tap on purpose: held, the X server autorepeats
+    # Caps_Lock is held only while it is Orca's own modifier (see
+    # _caps_lock_is_orca_modifier). Otherwise it is a tap: held, the X server autorepeats
     # it before the late wire RELEASE lands and caps state flips again
     # per repeat (seen live on XWayland: one tap -> on, off, on).
 })
+
+_CAPS_LOCK_KEYSYM: int = 0xffe5
 
 # Keysyms that, when pressed while Orca-mod + Ctrl are held, fire one
 # of our own commands. Used in two places:
@@ -412,7 +415,10 @@ class RemoteExtension(Extension):
         # portal, ydotool, xdotool (see inject.py). It runs on its own
         # worker thread because the portal consent prompt and subprocess
         # calls must not block Orca's GLib main loop.
-        self._injector = KeyInjector(self._log)
+        self._injector = KeyInjector(
+            self._log,
+            lambda keysym, pressed: GLib.idle_add(self._synth_idle_cb, keysym, pressed),
+        )
         # Set True the first time we see channel_joined for the current
         # session intent; reset by explicit connect / disconnect /
         # disable so user-initiated transitions re-announce but silent
@@ -490,6 +496,11 @@ class RemoteExtension(Extension):
     _x11_heartbeat_id: int = 0
     # Keycode of our own command chord while it is held during the grab.
     _x11_command_keycode: int = 0
+    # Host side: Caps Lock was pressed as the Orca modifier, so hold it.
+    _caps_lock_held: bool = False
+    # Host side: controller id -> braille display width.
+    _braille_widths: "dict[Any, int]" = {}
+    _warned_no_injection: bool = False
 
     # ---- lifecycle -------------------------------------------------
     #
@@ -1194,6 +1205,8 @@ class RemoteExtension(Extension):
         # User asked to connect -- they should hear the next join.
         self._announced_join = False
         self._peer_not_connected_announced = False
+        self._injector.reset()
+        self._warned_no_injection = False
         self._say("Orca Remote: connecting.")
         self._restart_transport()
         return True
@@ -1248,6 +1261,9 @@ class RemoteExtension(Extension):
             # Grabbing the keyboard now would send every key nowhere.
             self._say("Orca Remote: not connected.")
             return True
+        if not self._focus_on_remote and not self._has_controlled_peer():
+            self._say("Orca Remote: no controlled machine is connected.")
+            return True
 
         self._focus_on_remote = not self._focus_on_remote
         if self._focus_on_remote:
@@ -1261,6 +1277,26 @@ class RemoteExtension(Extension):
             self._disable_master_grab()
             self._say("Orca Remote: focused on local machine.")
         return True
+
+    def _has_controlled_peer(self) -> bool:
+        """True when a peer can take our keys. Old relays do not name roles."""
+
+        return any(kind != CONNECTION_TYPE_MASTER for kind in self._channel_peers.values())
+
+    def _remote_left_idle_cb(self) -> bool:
+        if self._focus_on_remote and not self._has_controlled_peer():
+            self._leave_remote_focus()
+            self._say("Orca Remote: controlling local machine.")
+        return False
+
+    def _set_braille_width(self, origin: Any, width: int) -> None:
+        """Record a controller's display width; the narrowest one counts."""
+
+        widths = {**self._braille_widths, origin: width}
+        self._braille_widths = {who: cells for who, cells in widths.items() if cells > 0}
+        self._peer_braille_cells = min(self._braille_widths.values(), default=0)
+        # Resend the current line at the new width.
+        self._last_outbound_braille = ("", -2)
 
     def _release_forwarded_keys(self) -> None:
         """Send RELEASE for every key the remote still thinks is held."""
@@ -1697,6 +1733,10 @@ class RemoteExtension(Extension):
             return
         result = dict(result)
         rejected_fingerprint = self._reject_bad_fingerprint(result)
+        port = result.get(SETTING_PORT, 1)
+        if not 0 < port < 65536:
+            del result[SETTING_PORT]
+            self._say("Orca Remote: port not changed. It must be a number from 1 to 65535.")
         changed = False
         for key, value in result.items():
             if self._settings.get(key) != value:
@@ -1973,7 +2013,11 @@ class RemoteExtension(Extension):
             # A master that drops mid-chord never sends its releases;
             # without this its Ctrl/Insert stay held on this machine.
             self._release_held_keys()
+            client = message.get("client")
+            left = client.get("id") if isinstance(client, dict) else None
+            self._set_braille_width(message.get("user_id", left), 0)
             self._say_async("Orca Remote: peer left.")
+            GLib.idle_add(self._remote_left_idle_cb)
         elif msg_type == protocol.MSG_NVDA_NOT_CONNECTED:
             if not self._peer_not_connected_announced:
                 self._peer_not_connected_announced = True
@@ -1991,17 +2035,19 @@ class RemoteExtension(Extension):
             if text:
                 GLib.idle_add(self._set_clipboard_idle_cb, text)
         elif msg_type == protocol.MSG_SET_BRAILLE_INFO:
-            # Track peer's display dimensions so we can resize our
-            # local render if/when the host machine swaps displays
-            # mid-session.
+            # Only a controller's display limits what we send. Another
+            # controlled machine reports its line length the same way.
+            origin = message.get("origin")
+            if self._channel_peers.get(origin) == CONNECTION_TYPE_SLAVE or (
+                origin is None and CONNECTION_TYPE_SLAVE in self._channel_peers.values()
+            ):
+                return
             try:
                 num_cells = int(message.get("numCells", 0) or 0)
             except (TypeError, ValueError):
                 num_cells = 0
             name = str(message.get("name", "") or "")
-            self._peer_braille_cells = num_cells
-            # Resend the current line at the new width.
-            self._last_outbound_braille = ("", -2)
+            self._set_braille_width(origin, num_cells)
             self._log(f"peer braille info: name={name!r} cells={num_cells}")
         elif msg_type == protocol.MSG_DISPLAY:
             # Inbound braille from the peer. We render cells as the
@@ -2283,6 +2329,10 @@ class RemoteExtension(Extension):
 
         GLib.idle_add(self._synthesize_key_idle_cb, keysym, pressed)
 
+    def _synth_idle_cb(self, keysym: int, pressed: bool) -> bool:
+        self._synth(keysym, pressed)
+        return False
+
     def _synth(self, keysym: int, pressed: bool) -> bool:
         """Inject one key into the local machine on the best backend.
 
@@ -2324,7 +2374,28 @@ class RemoteExtension(Extension):
             name, evdev = resolve_keysym(keysym)
             injector.send(keysym, pressed, name=name, evdev=evdev)
             return True
+        if ok and not is_wayland_session():
+            # Keys do work here; one odd key failing later is not news.
+            self._warned_no_injection = True
+        elif not self._warned_no_injection:
+            # The controller hears this too: host speech is mirrored.
+            self._warned_no_injection = True
+            self._say(
+                "Orca Remote: remote keys may not work on this machine. "
+                "Install or start ydotool on Wayland, or xdotool on X11, "
+                "then connect again."
+            )
         return ok
+
+    def _caps_lock_is_orca_modifier(self) -> bool:
+        """True when Orca took over Caps Lock, so holding it cannot lock."""
+
+        try:
+            from orca import orca_modifier_manager  # pylint: disable=import-outside-toplevel
+
+            return orca_modifier_manager.get_manager().is_orca_modifier("Caps_Lock") is True
+        except Exception:  # pylint: disable=broad-except
+            return False
 
     def _synthesize_key_idle_cb(self, keysym: int, pressed: bool) -> bool:
         # Suppress duplicate PRESS events. NVDA Remote forwards OS-level
@@ -2356,6 +2427,10 @@ class RemoteExtension(Extension):
             return False
 
         sticky = keysym in _STICKY_KEYSYMS
+        if keysym == _CAPS_LOCK_KEYSYM:
+            if pressed:
+                self._caps_lock_held = self._caps_lock_is_orca_modifier()
+            sticky = self._caps_lock_held
 
         # Non-sticky RELEASE arriving over the wire: the matching PRESS
         # branch already tapped (PRESS+RELEASE) this keysym, so the X
@@ -2478,6 +2553,7 @@ class RemoteExtension(Extension):
         self._release_held_keys_idle_cb()
         self._peer_not_connected_announced = False
         self._channel_peers = {}
+        self._braille_widths = {}
         self._peer_braille_cells = 0
         self._last_outbound_speech = ""
         self._last_outbound_braille = ("", -2)

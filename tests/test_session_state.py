@@ -14,6 +14,8 @@ def _master(mod):
     instance._settings = {"role": "client"}
     instance._focus_on_remote = True
     instance._transport = object()
+    instance._channel_peers = {9: "slave"}
+    instance._injector = mock.Mock(exhausted=True)
     instance._loop = None
     instance._master_orca_mods_down = set()
     instance._forwarded_keys_down = set()
@@ -143,9 +145,10 @@ def test_inbound_caps_lock_taps_so_autorepeat_cannot_retoggle_it():
     ]
 
 
-def test_peer_leaving_releases_keys_it_held():
+def test_peer_leaving_releases_keys_it_held(monkeypatch):
     import asyncio
     mod = _load_remote_module()
+    monkeypatch.setattr(mod.GLib, "idle_add", lambda callback, *args: callback(*args), raising=False)
     m = _master(mod)
     m._say_async = mock.Mock()
     m._peer_not_connected_announced = False
@@ -259,7 +262,7 @@ def test_braille_line_is_cut_to_the_peer_display_around_the_cursor():
     m._mirror_braille = True
     m._sent_braille_info = True
     m._last_outbound_braille = ("", -2)
-    m._peer_braille_cells = 40
+    m._set_braille_width(3, 40)
     line = "a" * 40 + "b" * 40 + "c" * 5
     for cursor, letter, count in ((-1, "a", 40), (45, "b", 40), (84, "c", 5), (200, "c", 5)):
         m._on_braille_emitted(line, cursor)
@@ -289,3 +292,81 @@ def test_damaged_settings_fall_back_and_a_failed_save_keeps_the_old_file(tmp_pat
         pass
     assert path.read_bytes() == good
     assert [p.name for p in tmp_path.iterdir()] == ["settings.json"]
+
+
+def test_switch_side_needs_a_machine_to_control_and_returns_when_it_leaves(monkeypatch):
+    import asyncio
+    mod = _load_remote_module()
+    monkeypatch.setattr(mod.GLib, "idle_add", lambda callback, *args: callback(*args), raising=False)
+    m = _master(mod)
+    m._focus_on_remote = False
+    m._transport = mock.Mock(connected=True)
+    m._enable_master_grab = mock.Mock()
+    m._release_held_keys = mock.Mock()
+    m._announced_join = True
+
+    m._channel_peers = {4: "master"}
+    m.switch_side()
+    assert not m._focus_on_remote
+    m._say.assert_called_once_with("Orca Remote: no controlled machine is connected.")
+
+    m._channel_peers = {4: "master", 5: "slave"}
+    m.switch_side()
+    assert m._focus_on_remote
+    asyncio.run(m._on_message({"type": "client_left", "client": {"id": 4}}))
+    assert m._focus_on_remote
+    asyncio.run(m._on_message({"type": "client_left", "client": {"id": 5}}))
+    assert not m._focus_on_remote
+
+
+def test_only_controllers_limit_the_braille_width(monkeypatch):
+    import asyncio
+    mod = _load_remote_module()
+    m = _master(mod)
+    monkeypatch.setattr(mod.GLib, "idle_add", lambda callback, *args: callback(*args), raising=False)
+    m._peer_braille_cells = 0
+    m._channel_peers = {1: "slave", 2: "master", 3: "master"}
+    m._release_held_keys = mock.Mock()
+    m._say_async = mock.Mock()
+
+    def info(origin, cells):
+        asyncio.run(m._on_message(
+            {"type": "set_braille_info", "name": "x", "numCells": cells, "origin": origin}))
+        return m._peer_braille_cells
+
+    assert info(1, 9) == 0  # another controlled machine
+    assert info(2, 80) == 80
+    assert info(3, 40) == 40
+    assert info(3, 0) == 80  # display unplugged
+    asyncio.run(m._on_message({"type": "client_left", "client": {"id": 2}}))
+    assert m._peer_braille_cells == 0
+
+
+def test_caps_lock_is_held_while_it_is_the_orca_modifier():
+    mod = _load_remote_module()
+    m = _master(mod)
+    keys = []
+    m._synth = lambda keysym, pressed: keys.append((keysym, pressed)) or True
+    m._caps_lock_is_orca_modifier = lambda: True
+    for keysym, pressed in ((0xffe5, True), (0x68, True), (0x68, False), (0xffe5, False)):
+        m._synthesize_key_idle_cb(keysym, pressed)
+    assert keys == [(0xffe5, True), (0x68, True), (0x68, False), (0xffe5, False)]
+
+
+def test_bad_port_from_the_dialog_keeps_the_old_one_and_says_so():
+    mod = _load_remote_module()
+    m = _master(mod)
+    m._settings = dict(mod.DEFAULT_SETTINGS)
+    m._save_settings = mock.Mock()
+    m._on_settings_result({"port": 70000})
+    assert m._settings["port"] == 6837
+    assert "1 to 65535" in m._say.call_args.args[0]
+
+
+def test_unusable_key_injection_is_spoken_once():
+    mod = _load_remote_module()
+    m = _master(mod)
+    m.controller = mock.Mock(spec=[])
+    assert not m._synth(0x61, True) and not m._synth(0x61, False)
+    m._say.assert_called_once()
+    assert "xdotool" in m._say.call_args.args[0]

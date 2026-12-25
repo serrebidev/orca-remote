@@ -5,6 +5,7 @@ Orca machine - speech, tones, braille, clipboard, keys, etc.
 This is the equivalent of NVDA Remote's LocalMachine class.
 """
 
+import functools
 import os
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import threading
 import time
 import uuid
 from logging import getLogger
+from orca_remote_debug import dbg
 log = getLogger('local_machine')
 
 # ---- AT-SPI injection tracking ----
@@ -46,14 +48,9 @@ def is_injected_event(keysym, pressed):
             return True
     return False
 
-_DBG_LOG = os.path.expanduser("~/.local/share/orca/orca-remote-debug.log")
 
 def _dbg(msg):
-    try:
-        with open(_DBG_LOG, "a") as f:
-            f.write("[%.3f] LM: %s\n" % (time.time(), msg))
-    except Exception:
-        pass
+    dbg("LM: %s" % msg)
 
 
 # Windows VK code → xdotool key name
@@ -517,6 +514,26 @@ class PortalKeyboardInjector:
             return None
 
 
+def _on_main_thread(method):
+    """Run *method* on Orca's GLib main thread.
+
+    Messages arrive on the network thread, but Orca's speech and GTK may
+    only be used from the main thread.
+    """
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        if threading.current_thread() is threading.main_thread():
+            method(self, *args, **kwargs)
+            return
+
+        def run():
+            method(self, *args, **kwargs)
+            return False
+        from gi.repository import GLib
+        GLib.idle_add(run)
+    return wrapper
+
+
 class LocalMachine:
     """Executes remote commands on the local Orca/Linux machine."""
 
@@ -530,6 +547,7 @@ class LocalMachine:
 
     # ---- Speech ----
 
+    @_on_main_thread
     def speak(self, sequence=None, priority=None, **kwargs):
         """Speak text received from the remote machine."""
         if self.is_muted or sequence is None:
@@ -556,6 +574,7 @@ class LocalMachine:
         except Exception:
             log.exception("Failed to speak remote text")
 
+    @_on_main_thread
     def cancel_speech(self, **kwargs):
         """Cancel current speech."""
         if self.is_muted:
@@ -585,6 +604,7 @@ class LocalMachine:
         """Play a tone/beep using the local audio system."""
         if self.is_muted or hz is None or length is None:
             return
+        length = min(length, 10000)  # the fallback builds it in memory
         try:
             # Use paplay or sox to generate tones on Linux
             duration_sec = length / 1000.0
@@ -649,7 +669,7 @@ class LocalMachine:
         if self.is_muted or fileName is None:
             return
         import os
-        if not os.path.exists(fileName):
+        if not os.path.isfile(fileName):  # not a device or a pipe
             log.debug("Wave file not found: %s" % fileName)
             return
         try:
@@ -670,6 +690,7 @@ class LocalMachine:
 
     # ---- Clipboard ----
 
+    @_on_main_thread
     def set_clipboard_text(self, text=None, **kwargs):
         """Set the local clipboard text from remote."""
         if text is None:
@@ -748,9 +769,10 @@ class LocalMachine:
         Called when the link drops; xdotool keydown otherwise leaves
         them held on this machine until someone presses them again.
         """
-        for key in sorted(self._held_keys):
+        # Swap first: the network and main threads can both get here.
+        held, self._held_keys = self._held_keys, set()
+        for key in sorted(held):
             self._inject(key, False)
-        self._held_keys.clear()
 
     def _inject(self, key, pressed):
         if self._is_wayland_session():
@@ -779,13 +801,14 @@ class LocalMachine:
             result = subprocess.run(
                 ["xdotool", action, key],
                 capture_output=True,
+                timeout=2,
             )
             if result.returncode != 0:
                 _dbg("xdotool error: %s" % result.stderr.decode().strip())
                 return False
             return True
-        except FileNotFoundError:
-            _dbg("xdotool not found")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            _dbg("xdotool failed: %s" % type(exc).__name__)
             return False
 
     def _send_key_portal(self, key, pressed):
@@ -840,6 +863,7 @@ class LocalMachine:
 
     # ---- Braille ----
 
+    @_on_main_thread
     def braille_display(self, cells=None, **kwargs):
         """Display braille cells from remote."""
         if cells is None:

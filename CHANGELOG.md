@@ -6,17 +6,31 @@
 
 - Switching to the remote while not connected now says so. It used to
   take the whole keyboard with nowhere to send the keys.
-- Shifted symbols such as ! and ? reach the remote on Wayland and with
-  the X11 grab turned off, not only during the X11 grab.
+- It also says so when no controlled machine is on the channel, and
+  returns to the local machine when the last one leaves.
+- Shifted symbols such as ! and ? reach the remote with the X11 grab
+  turned off, not only during the grab. The same code runs on Wayland,
+  where it has not been tested.
 - The "Trust this server?" prompt appears about a second after
   connecting even if the relay never answers the close. Disconnecting
   from such a relay no longer freezes Orca for many seconds.
-- One key without a mapping no longer turns off key injection for the
-  rest of the session. Media keys now work through xdotool.
+- One key without a mapping, or one slow `xdotool` call, no longer
+  turns off remote typing for the rest of the session. A failed tool is
+  tried again after 10 seconds and when you connect, no key is dropped
+  meanwhile, and Orca Remote says when remote keys may not work.
+  Media keys now work through xdotool.
+- Caps Lock works as the Orca key on the controlled machine when Orca
+  uses it there. Caps+H used to turn Caps Lock on and type "H".
 - Braille sent to the controller uses the correct computer braille
   cells. Digits and most punctuation were wrong, and some characters
   shared a cell. Lines wider than the controller's display are cut
-  around the cursor; NVDA used to discard them.
+  around the cursor; NVDA used to discard them. Only controllers count,
+  not other controlled machines, and the narrowest display wins.
+- Orca reads the title of the "Trust this server?" and "certificate
+  changed" prompts. It said "Question".
+- A relay whose IPv6 address does not answer is reached over IPv4
+  without a long wait.
+- A port outside 1 to 65535 is refused in settings instead of saved.
 - Pushing the clipboard while reconnecting reports "not connected"
   instead of claiming it was sent.
 - Errors sent by the relay are spoken.
@@ -32,6 +46,9 @@ Legacy plugin and built-in relay:
 - **Security:** the debug log no longer records the channel key or the
   keys you type on the remote. Delete an old
   `~/.local/share/orca/orca-remote-debug.log`; it may hold passwords.
+- **Security:** the server's certificate is checked. One that is not
+  signed by a known authority is remembered on first connection. If it
+  changes, nothing is sent until you choose to trust the new one.
 - **Security:** the relay's private key and the installed plugin file,
   which holds the channel key, are readable only by you.
 - A dropped connection gives the keyboard back. It stayed grabbed.
@@ -41,6 +58,19 @@ Legacy plugin and built-in relay:
   normally instead of letter by letter.
 - Reinstalling no longer replaces the backup of your own
   `orca-customizations.py`, and uninstalling leaves your file alone.
+- Remote speech, braille and clipboard run on Orca's main thread. They
+  ran on the network thread, which could crash Orca.
+- Stopping the built-in relay disconnects everyone. It kept relaying for
+  clients already connected. A port already in use is now announced.
+- Taking control is refused when no controlled machine is connected, and
+  control returns when the last one leaves.
+- A server that does not answer no longer hangs the connection attempt,
+  and IPv4 is tried when IPv6 fails.
+- Pushing the clipboard while disconnected says it was not sent. An
+  invalid port or an empty field in the connect dialog is announced.
+- Other controlled machines no longer interrupt this one's speech.
+- The debug log is limited to about 2 MB, readable only by you, and no
+  longer lists every message.
 - One stalled or misbehaving client no longer blocks the others on the
   relay, and braille display sizes reach the controlled machine.
 
