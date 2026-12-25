@@ -22,8 +22,13 @@ def _new_instance(mod):
     instance._chord_matches_own_command = mock.Mock(return_value=False)
     instance._log = mock.Mock()
     instance.controller = mock.Mock()
-    instance.controller.synthesize_key_event = mock.Mock(return_value=True)
+    # Same signature as Orca's: pressed is keyword-only.
+    instance.controller.synthesize_key_event = mock.Mock(side_effect=_synthesize_key_event)
     return instance
+
+
+def _synthesize_key_event(keysym, *, pressed):
+    return True
 
 
 class TestTapMode:
@@ -35,7 +40,7 @@ class TestTapMode:
         # H = 0x48 (XK_H). Not in _STICKY_KEYSYMS.
         instance._synthesize_key_idle_cb(0x48, True)
         calls = instance.controller.synthesize_key_event.call_args_list
-        assert calls == [mock.call(0x48, True), mock.call(0x48, False)]
+        assert calls == [mock.call(0x48, pressed=True), mock.call(0x48, pressed=False)]
         # Still tracked for dedupe until the wire RELEASE arrives.
         assert 0x48 in instance._pressed_keysyms
 
@@ -73,7 +78,7 @@ class TestTapMode:
         instance.controller.synthesize_key_event.reset_mock()
         instance._synthesize_key_idle_cb(0x48, True)
         calls = instance.controller.synthesize_key_event.call_args_list
-        assert calls == [mock.call(0x48, True), mock.call(0x48, False)]
+        assert calls == [mock.call(0x48, pressed=True), mock.call(0x48, pressed=False)]
 
 
 class TestStickyMode:
@@ -86,7 +91,7 @@ class TestStickyMode:
         instance._synthesize_key_idle_cb(0xffe3, True)
         # Single synth, no auto-release.
         instance.controller.synthesize_key_event.assert_called_once_with(
-            0xffe3, True,
+            0xffe3, pressed=True,
         )
         assert 0xffe3 in instance._pressed_keysyms
 
@@ -97,7 +102,7 @@ class TestStickyMode:
         instance.controller.synthesize_key_event.reset_mock()
         instance._synthesize_key_idle_cb(0xffe3, False)
         instance.controller.synthesize_key_event.assert_called_once_with(
-            0xffe3, False,
+            0xffe3, pressed=False,
         )
         assert 0xffe3 not in instance._pressed_keysyms
 
@@ -110,7 +115,7 @@ class TestStickyMode:
         instance._synthesize_key_idle_cb(0xff63, True)
         # One synth, no auto-release.
         instance.controller.synthesize_key_event.assert_called_once_with(
-            0xff63, True,
+            0xff63, pressed=True,
         )
         assert 0xff63 in instance._pressed_keysyms
 
@@ -130,10 +135,10 @@ class TestStickyMode:
 
         calls = instance.controller.synthesize_key_event.call_args_list
         assert calls == [
-            mock.call(0xffe3, True),   # Ctrl down
-            mock.call(0xff09, True),   # Tab down
-            mock.call(0xff09, False),  # Tab up (auto-release)
-            mock.call(0xffe3, False),  # Ctrl up
+            mock.call(0xffe3, pressed=True),   # Ctrl down
+            mock.call(0xff09, pressed=True),   # Tab down
+            mock.call(0xff09, pressed=False),  # Tab up (auto-release)
+            mock.call(0xffe3, pressed=False),  # Ctrl up
         ]
         assert instance._pressed_keysyms == set()
 
@@ -163,7 +168,7 @@ class TestSynthFailure:
         instance._synthesize_key_idle_cb(0x48, True)
         # Single call (the failed PRESS); no auto-release attempted.
         instance.controller.synthesize_key_event.assert_called_once_with(
-            0x48, True,
+            0x48, pressed=True,
         )
         # Not tracked because the synth said no.
         assert 0x48 not in instance._pressed_keysyms

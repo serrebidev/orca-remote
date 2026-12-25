@@ -178,7 +178,7 @@ class TestRemoteSynthSelection:
         monkeypatch.setattr(mod, "is_wayland_session", lambda: False)
 
         assert instance._synth(0x61, True)
-        instance.controller.synthesize_key_event.assert_called_once_with(0x61, True)
+        instance.controller.synthesize_key_event.assert_called_once_with(0x61, pressed=True)
         instance._injector.send.assert_not_called()
 
     def test_wayland_prefers_the_injector(self, monkeypatch):
@@ -236,5 +236,5 @@ class TestRemoteSynthSelection:
         monkeypatch.setattr(mod, "is_wayland_session", lambda: True)
 
         assert instance._synth(0x61, True)
-        instance.controller.synthesize_key_event.assert_called_once_with(0x61, True)
+        instance.controller.synthesize_key_event.assert_called_once_with(0x61, pressed=True)
         instance._injector.send.assert_not_called()

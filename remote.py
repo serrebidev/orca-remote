@@ -2264,7 +2264,7 @@ class RemoteExtension(Extension):
 
         ok = False
         try:
-            ok = bool(self.controller.synthesize_key_event(keysym, pressed))
+            ok = bool(self.controller.synthesize_key_event(keysym, pressed=pressed))
         except AttributeError:
             self._log("controller has no synthesize_key_event (older Orca?)")
         except Exception as error:  # pylint: disable=broad-except

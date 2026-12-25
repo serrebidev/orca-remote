@@ -139,7 +139,7 @@ def test_inbound_caps_lock_taps_so_autorepeat_cannot_retoggle_it():
     m.controller.synthesize_key_event = mock.Mock(return_value=True)
     m._synthesize_key_idle_cb(0xffe5, True)
     assert m.controller.synthesize_key_event.call_args_list == [
-        mock.call(0xffe5, True), mock.call(0xffe5, False),
+        mock.call(0xffe5, pressed=True), mock.call(0xffe5, pressed=False),
     ]
 
 
@@ -171,7 +171,7 @@ def test_lost_link_releases_keys_after_pending_key_callbacks(monkeypatch):
     assert m._focus_on_remote is False
     assert m._pressed_keysyms == set()
     assert m.controller.synthesize_key_event.call_args_list == [
-        mock.call(0xffe3, True), mock.call(0xffe3, False),
+        mock.call(0xffe3, pressed=True), mock.call(0xffe3, pressed=False),
     ]
 
 
