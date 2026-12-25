@@ -2565,4 +2565,4 @@ class RemoteExtension(Extension):
         return False  # one-shot
 
     def _log(self, message: str) -> None:
-        debug.print_message(debug.LEVEL_INFO, f"REMOTE: {message}", True)
+        debug.print_message(debug.LEVEL_INFO, f"REMOTE: {message}", timestamp=True)

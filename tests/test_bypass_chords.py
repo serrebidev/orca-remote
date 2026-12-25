@@ -25,6 +25,10 @@ from unittest import mock
 import pytest
 
 
+
+def _print_message(level, text, *, timestamp=False, stack=False):
+    pass
+
 def _load_remote_module():
     """Load remote.py with stubbed Orca imports.
 
@@ -94,7 +98,8 @@ def _load_remote_module():
     sys.modules["orca.keybindings"].CTRL_MODIFIER_MASK = 0x04
     sys.modules["orca.keybindings"].ALT_MODIFIER_MASK = 0x08
     sys.modules["orca.keybindings"].NO_MODIFIER_MASK = 0
-    sys.modules["orca.debug"].print_message = lambda *a, **kw: None
+    # Same signature as Orca's: flags are keyword-only.
+    sys.modules["orca.debug"].print_message = _print_message
     sys.modules["orca.debug"].LEVEL_WARNING = 0
     sys.modules["orca.debug"].LEVEL_INFO = 1
 
