@@ -39,6 +39,12 @@ SETTING_ROLE = "role"
 # instead of always auto-dialing when settings look valid.
 SETTING_AUTO_CONNECT = "auto_connect"
 
+# Internal: not exposed in the dialog. On X11 the master grabs the
+# whole keyboard while focused on the remote, so Alt+Tab, Super and
+# the like reach it instead of the local desktop. Set False in the
+# settings file to fall back to the older per-key AT-SPI grab.
+SETTING_X11_KEYBOARD_GRAB = "x11_keyboard_grab"
+
 ROLE_CLIENT = "client"  # Receive speech from a remote (we are master).
 ROLE_HOST = "host"      # Broadcast our speech (we are slave/host).
 
@@ -101,6 +107,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     SETTING_FINGERPRINT: "",
     SETTING_ROLE: ROLE_CLIENT,
     SETTING_AUTO_CONNECT: True,
+    SETTING_X11_KEYBOARD_GRAB: True,
 }
 
 

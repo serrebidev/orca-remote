@@ -58,6 +58,7 @@ from .settings_dialog import (
     SETTING_HOST,
     SETTING_PORT,
     SETTING_ROLE,
+    SETTING_X11_KEYBOARD_GRAB,
     build_about_dialog,
     build_settings_dialog,
     build_trust_dialog,
@@ -70,6 +71,7 @@ from .transport import RemoteTransport
 # with the transport that compares the pin.
 from .transport import _normalize_fingerprint
 from .inject import KeyInjector, is_wayland_session, resolve_keysym
+from . import x11_grab
 
 # Vendored orca-ext-utils (see vendor/UPDATE.md for sync notes). The
 # import is guarded so an extension built without the vendor tree
@@ -454,6 +456,12 @@ class RemoteExtension(Extension):
         self._master_grab: "KeysetGrab | None" = None
         super().__init__()
 
+    # Whole-keyboard X11 grab while focused-on-remote (see x11_grab.py),
+    # and the GLib timer that feeds its stall watchdog. Class-level so
+    # instances built without __init__ (tests) see them too.
+    _x11_grab: "x11_grab.X11KeyboardGrab | None" = None
+    _x11_heartbeat_id: int = 0
+
     # ---- lifecycle -------------------------------------------------
     #
     # The framework calls set_up_commands() at load time (and again
@@ -796,7 +804,27 @@ class RemoteExtension(Extension):
         modifiers: int,
         text: str,
     ) -> bool:
-        """Master-side key forwarding hook.
+        """Orca's keyboard hook. See `_handle_master_key`.
+
+        While the X11 keyboard grab is held, keys reach us through the
+        grab, not Orca; anything Orca still reports (XInput raw events
+        can slip through) is a duplicate, so consume it unforwarded.
+        """
+
+        grab = self._x11_grab
+        if grab is not None and grab.grabbed:
+            return True
+        return self._handle_master_key(pressed, keycode, keysym, modifiers, text)
+
+    def _handle_master_key(
+        self,
+        pressed: bool,
+        keycode: int,
+        keysym: int,
+        modifiers: int,
+        text: str,
+    ) -> bool:
+        """Master-side key forwarding.
 
         Called from perf-branch input_event_manager BEFORE Orca's
         own command dispatch. Returns True to consume from Orca's
@@ -1327,9 +1355,15 @@ class RemoteExtension(Extension):
         return True
 
     def _enable_master_grab(self) -> None:
-        """Take ownership of forwardable keys at the AT-SPI level."""
+        """Take ownership of forwardable keys while focused on the remote."""
 
-        if self._master_grab_ids is not None or self._master_grab is not None:
+        if (
+            self._master_grab_ids is not None
+            or self._master_grab is not None
+            or self._x11_grab is not None
+        ):
+            return
+        if self._enable_master_grab_via_x11():
             return
         if self._enable_master_grab_via_orca():
             return
@@ -1421,8 +1455,123 @@ class RemoteExtension(Extension):
         )
         return True
 
+    def _enable_master_grab_via_x11(self) -> bool:
+        """Grab the whole keyboard on X11 so Alt+Tab, Super etc. reach the remote.
+
+        AT-SPI grabs lose to the window manager's and panel's own
+        passive grabs; an active XGrabKeyboard does not. Off with the
+        `x11_keyboard_grab` setting, and never used under Wayland.
+        """
+
+        if not x11_grab.is_available():
+            return False
+        if not bool(self._settings.get(SETTING_X11_KEYBOARD_GRAB, True)):
+            return False
+
+        def on_key(pressed: bool, keycode: int, keysym: int, state: int) -> bool:
+            # Keys still queued from a grab we've since dropped.
+            if self._x11_grab is grab:
+                self._on_x11_grab_key(pressed, keycode, keysym, state)
+            return False
+
+        def on_lost(reason: str) -> bool:
+            if self._x11_grab is grab:
+                self._on_x11_grab_lost(reason)
+            return False
+
+        grab = x11_grab.X11KeyboardGrab(on_key, on_lost, GLib.idle_add, log=self._log)
+        if not grab.start():
+            return False
+        self._x11_grab = grab
+        self._x11_heartbeat_id = GLib.timeout_add(500, self._x11_heartbeat_cb)
+        self._log("master grab active (x11 keyboard grab)")
+        return True
+
+    def _x11_heartbeat_cb(self) -> bool:
+        grab = self._x11_grab
+        if grab is None:
+            self._x11_heartbeat_id = 0
+            return False
+        grab.heartbeat()
+        return True
+
+    def _on_x11_grab_key(self, pressed: bool, keycode: int, keysym: int, state: int) -> None:
+        """Forward a grabbed key, or run our own command, which Orca can't see now."""
+
+        try:
+            if self._handle_master_key(pressed, keycode, keysym, state, ""):
+                return
+            command = self._own_command_for_chord(keysym, state) if pressed else None
+            if command is None:
+                return
+            if command in (self.open_settings, self.show_about):
+                # A dialog needs the local keyboard.
+                self.switch_side()
+            command()
+        except Exception as error:  # pylint: disable=broad-except
+            # Never keep the keyboard when we can't handle it.
+            self._log(f"x11 grab key handling failed: {error}")
+            self._on_x11_grab_lost(f"error: {error}")
+
+    def _on_x11_grab_lost(self, reason: str) -> None:
+        """The grab ended by itself (stall, error): hand the keyboard back."""
+
+        self._log(f"x11 grab lost ({reason}); focusing local machine")
+        was_remote = self._focus_on_remote
+        self._leave_remote_focus()
+        if was_remote:
+            self._say("Orca Remote: keyboard released. Focused on local machine.")
+
+    def _own_command_for_chord(self, keysym: int, modifiers: int) -> Any:
+        """The command bound to an Orca+modifier chord, or None.
+
+        Mirrors `_is_local_bypass_chord` and the bindings in
+        `_get_commands`; used while the X11 grab hides keys from Orca.
+        """
+
+        if not self._is_local_bypass_chord(keysym, modifiers):
+            return None
+        if (modifiers & _AT_SPI_MOD_CTRL) and (modifiers & _AT_SPI_MOD_SHIFT):
+            ctrl_shift = {
+                0x63: self.push_clipboard,
+                0x43: self.push_clipboard,
+                0x6d: self.mute_inbound_toggle,
+                0x4d: self.mute_inbound_toggle,
+                0x61: self.show_about,
+                0x41: self.show_about,
+            }
+            if keysym in ctrl_shift:
+                return ctrl_shift[keysym]
+        if modifiers & _AT_SPI_MOD_CTRL:
+            ctrl = {
+                0x72: self.open_settings,
+                0xff55: self.connect,
+                0xff9a: self.connect,
+                0xff56: self.disconnect_session,
+                0xff9b: self.disconnect_session,
+            }
+            if keysym in ctrl:
+                return ctrl[keysym]
+        if modifiers & _AT_SPI_MOD_ALT:
+            alt = {
+                0xff09: self.switch_side,
+                0x73: self.speak_status,
+                0x53: self.speak_status,
+            }
+            if keysym in alt:
+                return alt[keysym]
+        return None
+
     def _disable_master_grab(self) -> None:
         """Release the master-mode grab if one is held."""
+
+        if self._x11_grab is not None:
+            grab = self._x11_grab
+            self._x11_grab = None
+            if self._x11_heartbeat_id:
+                GLib.source_remove(self._x11_heartbeat_id)
+                self._x11_heartbeat_id = 0
+            grab.stop()
 
         if self._master_grab_ids is not None:
             try:

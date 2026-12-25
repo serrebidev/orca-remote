@@ -29,6 +29,8 @@ keymap.py                      Windows VK <-> X11 keysym mapping
 braille_table.py               text -> braille cell mapping
 inject.py                      host key injection: portal, ydotool, xdotool
                                (FIFO worker thread; never blocks GLib)
+x11_grab.py                    master-side whole-keyboard X11 grab while
+                               focused on the remote (worker thread)
 settings_dialog.py             GTK 3 non-blocking settings dialog
 vendor/orca_ext_utils/         vendored KeysetGrab support for keyboard consume
 ```
@@ -114,7 +116,8 @@ When the client is focused on the remote:
 
 - Forwardable keys are sent as NVDA Remote `key` messages.
 - Orca Remote's own command chords bypass forwarding and dispatch locally.
-- `KeysetGrab` tries to consume forwarded keys at the AT-SPI level so they do not also act on the focused local app.
+- On X11, `x11_grab.X11KeyboardGrab` holds an active XGrabKeyboard (libX11 via ctypes, its own connection and worker thread). Only an active grab beats the window manager's and panel's passive grabs (Alt+Tab, Super). Orca sees no keys during it, so the grab's keys go through `_on_x11_grab_key`, which forwards them and runs our own chords via `_own_command_for_chord`; Orca's hook consumes any duplicate it still gets. The grab releases on leaving the remote, disconnect, transport loss, disable, a 4 s main-loop stall (GLib heartbeat), any worker error, or process exit. Tests drop DISPLAY in `conftest.py` so nothing ever grabs a real keyboard.
+- Elsewhere (Wayland, or `x11_keyboard_grab` set false) `KeysetGrab` tries to consume forwarded keys at the AT-SPI level so they do not also act on the focused local app. Those grabs lose to any key the desktop already grabbed.
 
 Inbound host-side key synthesis keeps modifier keys sticky but taps ordinary keys with press+release in the same idle callback to avoid X11 auto-repeat floods.
 
@@ -179,6 +182,7 @@ The archive should include only:
 - `keymap.py`
 - `braille_table.py`
 - `inject.py`
+- `x11_grab.py`
 - `vendor/`
 - `LICENSE`
 

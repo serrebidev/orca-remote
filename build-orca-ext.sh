@@ -60,6 +60,7 @@ required = [
     "keymap.py",
     "braille_table.py",
     "inject.py",
+    "x11_grab.py",
     "LICENSE",
 ]
 

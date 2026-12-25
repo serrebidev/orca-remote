@@ -27,6 +27,7 @@ REQUIRED_EXTENSION_FILES = {
     "keymap.py",
     "braille_table.py",
     "inject.py",
+    "x11_grab.py",
     "LICENSE",
     "vendor/orca_ext_utils/keyboard_grab.py",
 }

@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- On X11, keys the local desktop already owns now reach the remote
+  while you are focused on it: Alt+Tab, the Windows key and its
+  chords (Windows+M, Windows+D, ...), and anything else the window
+  manager or panel had bound. AT-SPI key grabs are per-key, and X11
+  gives each key to only one client, so the window manager's Alt+Tab
+  and the panel's Super binding always won. The master now grabs the
+  whole keyboard (XGrabKeyboard, through libX11 directly; no new
+  dependencies) and forwards every key itself, running Orca Remote's
+  own chords (Orca+Alt+Tab and the rest) locally because Orca cannot
+  see keys during the grab. Held keys repeat the way Windows expects.
+  The grab is released when you leave the remote, disconnect, lose
+  the connection, or turn the extension off; by itself if Orca stops
+  responding for four seconds; and by the X server if Orca exits.
+  Opening settings or About from the remote switches to local first,
+  since those dialogs need the keyboard. Set "x11_keyboard_grab" to
+  false in orca-remote-settings.json to go back to the per-key grab.
+  Wayland sessions keep the per-key grab.
+- The vendored AT-SPI fallback grab accepts the positional arguments
+  newer AT-SPI passes to key callbacks ("takes 1 positional argument
+  but 6 were given"), so its callback runs again.
+
 ## 0.9.16 -- 2026-11-20
 
 ### Fixed
