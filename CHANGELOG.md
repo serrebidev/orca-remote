@@ -24,6 +24,13 @@
 - The vendored AT-SPI fallback grab accepts the positional arguments
   newer AT-SPI passes to key callbacks ("takes 1 positional argument
   but 6 were given"), so its callback runs again.
+- Works on current Orca main again. Orca made two arguments
+  keyword-only: debug.print_message's timestamp, and
+  synthesize_key_event's pressed. The positional timestamp raised
+  TypeError the first time the extension logged, during startup, so
+  Orca said "Orca ready." and exited. Both are now passed by name,
+  which older Orcas accept too, and the test stubs carry Orca's real
+  signatures so a positional call fails the tests.
 
 ## 0.9.16 -- 2026-11-20
 
