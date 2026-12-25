@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from keymap import keysym_to_vk, vk_to_keysym
 from tests.test_bypass_chords import _load_remote_module
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -38,6 +39,7 @@ class FakeXlib:
         self._grab_results = list(grab_results)
         self._keysyms = keysyms or {}
         self.events: list[tuple[int, int, int]] = []  # (type, keycode, state)
+        self.levels = {}  # (keycode, group, level) -> keysym
         self.grab_calls = 0
         self.ungrabbed = False
         self.closed = False
@@ -94,6 +96,9 @@ class FakeXlib:
         event.xkey.keycode = keycode
         event.xkey.state = state
 
+    def XkbKeycodeToKeysym(self, _dpy, keycode, group, level):
+        return self.levels.get((keycode, group, level), 0)
+
     def XLookupString(self, key_ref, _buf, _len, keysym_ref, _status):
         keysym_ref._obj.value = self._keysyms.get(key_ref._obj.keycode, 0)
         return 0
@@ -135,6 +140,25 @@ class TestGrabThread:
         assert xlib.ungrabbed and xlib.closed
         assert not grab.grabbed
         assert lost == []
+        xlib.close_pipe()
+
+    @pytest.mark.parametrize("looked_up, state, levels, expected", [
+        (0x21, 0x01, {(0, 0): 0x31, (0, 1): 0x21}, 0x31),        # US Shift+1
+        (0x26, 0x00, {(0, 0): 0x26, (0, 1): 0x31}, 0x31),        # French 1 key
+        (0x6c1, 0x2000, {(0, 0): 0x66, (1, 0): 0x6c1}, 0x66),    # Russian group
+        (0xffe7, 0x01, {(0, 0): 0xffe9, (0, 1): 0xffe7}, 0xffe9),  # Alt under Shift
+        (0xffb7, 0x10, {(0, 0): 0xff95, (0, 1): 0xffb7}, 0xffb7),  # NumLock numpad 7
+        (0x1234, 0x00, {(0, 0): 0x1234}, 0x1234),                # unmapped anyway
+    ])
+    def test_reports_the_physical_key(self, looked_up, state, levels, expected):
+        xlib = FakeXlib(keysyms={10: looked_up})
+        xlib.levels = {(10, *key): keysym for key, keysym in levels.items()}
+        grab, keys, _lost = _make_grab(xlib, is_mapped=lambda k: keysym_to_vk(k)[0] != 0)
+        grab.start()
+        xlib.push(2, 10, state)
+        assert _wait_for(lambda: keys)
+        assert keys[0] == (True, 10, expected, state)
+        grab.stop()
         xlib.close_pipe()
 
     def test_retries_while_keyboard_is_busy(self):
@@ -264,6 +288,20 @@ class TestRemoteUsesGrab:
         ext._on_x11_grab_key(True, 23, _TAB, _ALT)
         assert ext.calls == ["switch_side"]
 
+    def test_held_command_chord_runs_once(self, mod):
+        ext = _master(mod)
+        ext._on_x11_grab_key(True, 118, _INSERT, 0)
+        for _ in range(3):  # autorepeat
+            ext._on_x11_grab_key(True, 58, 0x6d, _CTRL | 0x01)
+        assert ext.calls == ["mute_inbound_toggle"]
+        ext._on_x11_grab_key(False, 58, 0x6d, _CTRL | 0x01)
+        ext._on_x11_grab_key(True, 58, 0x6d, _CTRL | 0x01)
+        assert ext.calls == ["mute_inbound_toggle"] * 2
+
+    def test_numpad_5_maps_both_ways(self):
+        assert keysym_to_vk(0xff9d) == (0x0C, False)
+        assert vk_to_keysym(0x0C) == 0xff9d
+
     def test_dialog_command_leaves_remote_first(self, mod):
         ext = _master(mod)
         ext._on_x11_grab_key(True, 118, _INSERT, 0)
@@ -296,7 +334,7 @@ class TestRemoteUsesGrab:
         class FakeGrab:
             grabbed = False
 
-            def __init__(self, on_key, on_lost, post, log=None):
+            def __init__(self, on_key, on_lost, post, log=None, is_mapped=None):
                 self.on_key, self.on_lost = on_key, on_lost
                 self.stopped = False
                 made.append(self)

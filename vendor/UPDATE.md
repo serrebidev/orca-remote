@@ -15,6 +15,10 @@ don't need pip; the archive contains everything.
     don't also type into the focused local app).
   - `_backend` — pulled in transitively by `keyboard_grab`.
 
+- **Local change not yet upstream (0.10.0):** `keyboard_grab.py` has
+  `_normalize_key_event`, and the callback wrapper takes AT-SPI's
+  positional arguments. Keep it when re-syncing.
+
 ## Re-sync procedure
 
 ```sh

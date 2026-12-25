@@ -294,6 +294,15 @@ still happens through `_on_keyboard_event` (which fires from
 input_event_manager regardless of whether the event was
 AT-SPI-grabbed). The grab's only job is the focused-app block.
 
+### Whole-keyboard grab on X11 (0.10.0)
+
+On Xorg, `_enable_master_grab` first tries `x11_grab.X11KeyboardGrab`,
+an active XGrabKeyboard. Per-key grabs lose to keys the window manager
+or panel already holds, such as Alt+Tab and Super. Orca sees no keys
+while it is held, so `_on_x11_grab_key` forwards them and runs our own
+chords. The two layers above apply on Wayland, or on Xorg when
+`x11_keyboard_grab` is false.
+
 ### Local-command bypass (0.8.0)
 
 The user still needs to fire orca-remote's own commands locally
@@ -349,7 +358,7 @@ bypass list as a setting.
 
 | Display server | Behavior |
 |---|---|
-| X11 (Xorg) | KeysetGrab.failed_keysyms is typically empty; full consume. |
+| X11 (Xorg) | Whole-keyboard grab (`x11_grab.py`); full consume, window manager keys included. |
 | XWayland | Same as X11 for XWayland apps; native Wayland apps may still see the keys depending on the compositor. |
 | Wayland (Mutter/KWin) | Partial: some grabs accepted, some refused. Refused list logged via `_log` at grab time. |
 | Wayland (wlroots) | Usually no grabs accepted; degrades to Orca-dispatch consume only (pre-0.7.0 behavior). |

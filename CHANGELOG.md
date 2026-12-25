@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.10.1 -- 2026-12-25
+
+### Fixed
+
+- Shifted symbols (!, ?, @, : and the rest), Alt+Print Screen, and
+  digits on layouts that shift them (French) now reach the remote
+  during the X11 keyboard grab. The grab reported the shifted symbol,
+  which has no Windows key code, so the key was dropped without a word.
+  It now reports the physical key; Shift is already sent separately.
+  Letters typed in a non-Latin layout such as Russian are sent too when
+  a Latin layout is also set up.
+- Numpad 5 with NumLock off works in both directions. NVDA and Orca
+  use it to read the current word.
+- Holding one of Orca Remote's own shortcuts during the grab runs it
+  once instead of once per key repeat, which flipped mute on and off.
+
+### Known limits
+
+- The X11 grab also keeps the local screen locker from taking the
+  keyboard, so an automatic lock may not engage while you are focused
+  on the remote. Switch back to local (Orca+Alt+Tab) before you walk
+  away.
+
 ## 0.10.0 -- 2026-12-25
 
 ### Fixed

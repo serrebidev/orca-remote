@@ -113,6 +113,8 @@ def _load_xlib() -> Any:
         ctypes.POINTER(ctypes.c_ulong),
         ctypes.c_void_p,
     ]
+    lib.XkbKeycodeToKeysym.argtypes = [dpy, ctypes.c_uint, ctypes.c_int, ctypes.c_int]
+    lib.XkbKeycodeToKeysym.restype = ctypes.c_ulong
     lib.XSync.argtypes = [dpy, ctypes.c_int]
     lib.XkbSetDetectableAutoRepeat.argtypes = [
         dpy, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
@@ -139,6 +141,7 @@ class X11KeyboardGrab:
     are called through `post`, which must hand the call to the GLib
     main thread (GLib.idle_add in production). `on_lost` fires when
     the grab ends by itself (stall, error); never after stop().
+    `is_mapped(keysym)` tells which keysyms the caller can forward.
     """
 
     # How often the worker wakes to check for stop/stall, in seconds.
@@ -156,6 +159,7 @@ class X11KeyboardGrab:
         stall_timeout: float = 4.0,
         log: Callable[[str], Any] = lambda _msg: None,
         xlib: Any = None,
+        is_mapped: Callable[[int], bool] = bool,
     ) -> None:
         self._on_key = on_key
         self._on_lost = on_lost
@@ -163,6 +167,7 @@ class X11KeyboardGrab:
         self._stall_timeout = stall_timeout
         self._log = log
         self._xlib = xlib
+        self._is_mapped = is_mapped
         self._stop = threading.Event()
         self._thread: "threading.Thread | None" = None
         self._last_heartbeat = time.monotonic()
@@ -227,6 +232,24 @@ class X11KeyboardGrab:
             self._log(f"x11 grab released by itself: {reason}")
             self._post(self._on_lost, reason)
 
+    def _forward_keysym(self, lib: Any, display: int, event: _XKeyEvent, looked_up: int) -> int:
+        """The keysym naming the physical key, ignoring Shift.
+
+        Shift is forwarded as its own key, so Shift+1 must go out as
+        "1": the looked-up "exclam" has no Windows key code. The second
+        level covers layouts with shifted digits (French), and the first
+        group covers non-Latin layouts.
+        """
+
+        if 0xff80 <= looked_up <= 0xffbd:
+            return looked_up  # keypad: NumLock decides the key
+        group = (event.state >> 13) & 3
+        for key_group, level in ((group, 0), (group, 1), (0, 0)):
+            keysym = int(lib.XkbKeycodeToKeysym(display, event.keycode, key_group, level))
+            if self._is_mapped(keysym):
+                return keysym
+        return looked_up
+
     def _loop(self, lib: Any, display: int) -> str:
         """Grab and pump key events. Returns why it ended ("" for stop())."""
 
@@ -272,7 +295,7 @@ class X11KeyboardGrab:
                     self._on_key,
                     event.type == _KEY_PRESS,
                     int(event.xkey.keycode),
-                    int(keysym.value),
+                    self._forward_keysym(lib, display, event.xkey, int(keysym.value)),
                     int(event.xkey.state),
                 )
 

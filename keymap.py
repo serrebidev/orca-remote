@@ -48,7 +48,7 @@ _FUNCTION_KEYS: dict[int, int] = {
 _NAMED: dict[int, int] = {
     0x08: 0xff08,  # VK_BACK        -> XK_BackSpace
     0x09: 0xff09,  # VK_TAB         -> XK_Tab
-    0x0C: 0xff0b,  # VK_CLEAR       -> XK_Clear
+    0x0C: 0xff9d,  # VK_CLEAR       -> XK_KP_Begin (numpad 5, NumLock off)
     0x0D: 0xff0d,  # VK_RETURN      -> XK_Return
     0x10: 0xffe1,  # VK_SHIFT       -> XK_Shift_L
     0x11: 0xffe3,  # VK_CONTROL     -> XK_Control_L
@@ -189,6 +189,7 @@ def vk_to_keysym(vk_code: int, extended: bool = False) -> int:
 # forwarded as its own key frame.
 _KEYSYM_ALIASES: dict[int, tuple[int, bool]] = {
     0xfe20: (0x09, False),  # XK_ISO_Left_Tab -> VK_TAB
+    0xff0b: (0x0C, False),  # XK_Clear -> VK_CLEAR
 }
 
 

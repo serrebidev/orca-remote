@@ -113,7 +113,16 @@ The backend in use is written to the debug log as
 `REMOTE: key injection: no external backend available ...` line and the
 extension falls back to XTEST.
 
-Master-side key forwarding works on both session types. System-level
+Master-side key forwarding works on both session types. On Xorg, Orca
+Remote holds the whole keyboard while you are focused on the remote, so
+Alt+Tab, the Windows key and other desktop shortcuts go there too. Its
+own shortcuts still run locally. The local screen locker cannot take
+the keyboard during that time, so press Orca+Alt+Tab to return to local
+before you walk away. To go back to grabbing keys one by one, set
+`"x11_keyboard_grab": false` in
+`~/.local/share/orca/orca-remote-settings.json` and restart Orca.
+
+System-level
 consume of forwarded keys (so they do not also reach the focused local
 app) is complete on X11, partial on Mutter/KWin, and unavailable on
 wlroots -- see [docs/architecture.md](docs/architecture.md).

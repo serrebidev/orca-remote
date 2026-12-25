@@ -461,6 +461,8 @@ class RemoteExtension(Extension):
     # instances built without __init__ (tests) see them too.
     _x11_grab: "x11_grab.X11KeyboardGrab | None" = None
     _x11_heartbeat_id: int = 0
+    # Keycode of our own command chord while it is held during the grab.
+    _x11_command_keycode: int = 0
 
     # ---- lifecycle -------------------------------------------------
     #
@@ -1479,9 +1481,13 @@ class RemoteExtension(Extension):
                 self._on_x11_grab_lost(reason)
             return False
 
-        grab = x11_grab.X11KeyboardGrab(on_key, on_lost, GLib.idle_add, log=self._log)
+        grab = x11_grab.X11KeyboardGrab(
+            on_key, on_lost, GLib.idle_add, log=self._log,
+            is_mapped=lambda keysym: keysym_to_vk(keysym)[0] != 0,
+        )
         if not grab.start():
             return False
+        self._x11_command_keycode = 0
         self._x11_grab = grab
         self._x11_heartbeat_id = GLib.timeout_add(500, self._x11_heartbeat_cb)
         self._log("master grab active (x11 keyboard grab)")
@@ -1499,11 +1505,14 @@ class RemoteExtension(Extension):
         """Forward a grabbed key, or run our own command, which Orca can't see now."""
 
         try:
+            if not pressed and keycode == self._x11_command_keycode:
+                self._x11_command_keycode = 0
             if self._handle_master_key(pressed, keycode, keysym, state, ""):
                 return
             command = self._own_command_for_chord(keysym, state) if pressed else None
-            if command is None:
-                return
+            if command is None or keycode == self._x11_command_keycode:
+                return  # not ours, or autorepeat: toggles must run once per press
+            self._x11_command_keycode = keycode
             if command in (self.open_settings, self.show_about):
                 # A dialog needs the local keyboard.
                 self.switch_side()
