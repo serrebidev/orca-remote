@@ -195,6 +195,7 @@ _STICKY_KEYSYMS: frozenset[int] = frozenset({
 #      (the bypass list replaces the older single-key escape).
 _OWN_CTRL_CHORD_KEYSYMS: frozenset[int] = frozenset({
     0x72,    # XK_r          -> open_settings
+    0x52,    # XK_R          -> open_settings with Caps Lock on
     0xff55,  # XK_Page_Up    -> connect
     0xff56,  # XK_Page_Down  -> disconnect_session
     0xff9a,  # XK_KP_Page_Up
@@ -237,6 +238,32 @@ _MASTER_GRAB_MODIFIERS: tuple[int, ...] = (
     0x04 | 0x08,          # Ctrl+Alt
     0x01 | 0x04 | 0x08,   # Shift+Ctrl+Alt
 )
+
+
+def _mapped_keysym_on_key(keycode: int, keysym: int) -> int:
+    """The plain or shifted keysym of the same key that we can forward, or 0.
+
+    Orca reports Shift+1 as "exclam", which has no Windows key code; the
+    key itself is "1", and Shift is forwarded separately. The keycode is
+    trusted only if GDK agrees that it carries `keysym`.
+    """
+
+    try:
+        import gi  # pylint: disable=import-outside-toplevel
+
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk  # pylint: disable=import-outside-toplevel
+
+        keymap = Gdk.Keymap.get_for_display(Gdk.Display.get_default())
+        found, keys, keyvals = keymap.get_entries_for_keycode(keycode)
+        if not found or keysym not in keyvals:
+            return 0
+        for key, keyval in zip(keys, keyvals):
+            if key.level < 2 and keysym_to_vk(keyval)[0]:
+                return int(keyval)
+    except Exception:  # pylint: disable=broad-except
+        pass
+    return 0
 
 
 # Identical host utterances closer together than this are one Orca
@@ -904,6 +931,8 @@ class RemoteExtension(Extension):
 
         vk_code, extended = keysym_to_vk(keysym)
         if vk_code == 0:
+            vk_code, extended = keysym_to_vk(_mapped_keysym_on_key(keycode, keysym))
+        if vk_code == 0:
             # Unmapped; pass through to Orca so an exotic key isn't
             # silently dropped.
             return False
@@ -982,6 +1011,12 @@ class RemoteExtension(Extension):
         # Skip empty refreshes (e.g. a paint with no content yet).
         if not cells:
             return
+        # NVDA discards a frame wider than its display, so send the part
+        # of the line that holds the cursor.
+        width = self._peer_braille_cells
+        if 0 < width < len(cells):
+            start = min(max(cursor_cell, 0), len(cells) - 1) // width * width
+            cells = cells[start:start + width]
         # Drop unchanged frames. braille_emitted fires on EVERY paint
         # including ones where nothing changed (e.g. caret-but-same-line
         # refreshes). The master sees no value in identical frames.
@@ -1206,6 +1241,13 @@ class RemoteExtension(Extension):
 
         if self._current_role() != ROLE_CLIENT:
             return True  # slave: silent no-op
+
+        if not self._focus_on_remote and (
+            self._transport is None or not self._transport.connected
+        ):
+            # Grabbing the keyboard now would send every key nowhere.
+            self._say("Orca Remote: not connected.")
+            return True
 
         self._focus_on_remote = not self._focus_on_remote
         if self._focus_on_remote:
@@ -1554,6 +1596,7 @@ class RemoteExtension(Extension):
         if modifiers & _AT_SPI_MOD_CTRL:
             ctrl = {
                 0x72: self.open_settings,
+                0x52: self.open_settings,
                 0xff55: self.connect,
                 0xff9a: self.connect,
                 0xff56: self.disconnect_session,
@@ -1616,7 +1659,7 @@ class RemoteExtension(Extension):
             with manifest.open("rb") as handle:
                 return tomllib.load(handle)["extension"]["version"]
         except Exception:
-            return "0.9.14"
+            return "unknown"
 
     def open_settings(self) -> bool:
         """Show the settings dialog. Bound to Insert+Ctrl+R.
@@ -1727,7 +1770,7 @@ class RemoteExtension(Extension):
                 loaded = json.load(handle)
         except FileNotFoundError:
             return
-        except (OSError, json.JSONDecodeError) as error:
+        except (OSError, ValueError) as error:
             self._log(f"settings load failed ({error}); using defaults")
             return
         if isinstance(loaded, dict):
@@ -1737,7 +1780,9 @@ class RemoteExtension(Extension):
                 if key == SETTING_PORT:
                     try:
                         value = int(value)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
+                        value = default
+                    if not 0 < value < 65536:
                         value = default
                 self._settings[key] = value
 
@@ -1745,28 +1790,18 @@ class RemoteExtension(Extension):
         path = _settings_path()
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            # Write with restrictive perms BEFORE writing the content,
-            # so the channel key (a shared passphrase) is never on disk
-            # at default umask. os.open + fdopen avoids the window
-            # where open(path,"w") would create with 0644.
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-            fd = os.open(path, flags, 0o600)
+            # mkstemp creates the file 0600, so the channel key (a shared
+            # passphrase) is never readable by others. Replacing the old
+            # file in one step means a crash cannot lose the settings.
+            target = os.path.realpath(path)
+            fd, temporary = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".orca-remote-")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     json.dump(self._settings, handle, indent=2)
+                os.replace(temporary, target)
             except Exception:
-                # fdopen owns the fd on success; on failure we close.
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+                os.unlink(temporary)
                 raise
-            # Tighten perms on a pre-existing file that might have been
-            # created at a wider umask before this safeguard landed.
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
         except OSError as error:
             self._log(f"settings save failed: {error}")
 
@@ -1965,6 +2000,8 @@ class RemoteExtension(Extension):
                 num_cells = 0
             name = str(message.get("name", "") or "")
             self._peer_braille_cells = num_cells
+            # Resend the current line at the new width.
+            self._last_outbound_braille = ("", -2)
             self._log(f"peer braille info: name={name!r} cells={num_cells}")
         elif msg_type == protocol.MSG_DISPLAY:
             # Inbound braille from the peer. We render cells as the
@@ -2004,6 +2041,10 @@ class RemoteExtension(Extension):
             # must not beep at us either.
             if not self._inbound_speech_drop_reason():
                 self._play_tone(message)
+        elif msg_type == "error":
+            self._say_async(f"Orca Remote: server error: {message.get('message', 'unknown')}.")
+        elif msg_type == "version_mismatch":
+            self._say_async("Orca Remote: the server does not support this protocol version.")
         else:
             self._log(f"unhandled message type: {msg_type}")
 
@@ -2050,6 +2091,7 @@ class RemoteExtension(Extension):
             return
         if hz <= 0 or length <= 0:
             return
+        length = min(length, 10_000)  # the WAV fallback builds it in memory
         left = min(100, max(0, left))
         right = min(100, max(0, right))
         threading.Thread(
@@ -2094,7 +2136,7 @@ class RemoteExtension(Extension):
         or the clipboard is empty.
         """
 
-        if self._transport is None:
+        if self._transport is None or not self._transport.connected:
             self._say("Orca Remote: not connected; clipboard not pushed.")
             return True
         text = self._read_clipboard_text()
@@ -2436,6 +2478,7 @@ class RemoteExtension(Extension):
         self._release_held_keys_idle_cb()
         self._peer_not_connected_announced = False
         self._channel_peers = {}
+        self._peer_braille_cells = 0
         self._last_outbound_speech = ""
         self._last_outbound_braille = ("", -2)
         self._sent_braille_info = False

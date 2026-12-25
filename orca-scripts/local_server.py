@@ -17,7 +17,7 @@ import ssl
 import subprocess
 import threading
 import time
-import random
+import secrets
 from logging import getLogger
 
 log = getLogger('local_server')
@@ -26,6 +26,11 @@ _DBG_LOG = os.path.expanduser("~/.local/share/orca/orca-remote-debug.log")
 
 # Seconds a new connection gets to finish the TLS handshake.
 HANDSHAKE_TIMEOUT = 10.0
+# Seconds a peer may stall a send before it is dropped. Without a limit
+# one sleeping laptop blocked everyone else on the channel.
+SEND_TIMEOUT = 10.0
+# Longest unterminated line kept for one client.
+MAX_LINE = 8 * 1024 * 1024
 
 def _dbg(msg):
     try:
@@ -69,6 +74,10 @@ def _ensure_ssl_cert():
                     "Cannot generate SSL certificate. Install the Python "
                     "'cryptography' package or the 'openssl' binary.\n%s" % exc
                 )
+    try:
+        os.chmod(key_path, 0o600)  # older versions left it world-readable
+    except OSError as exc:
+        log.warning("Cannot restrict %s: %s" % (key_path, exc))
     return cert_path, key_path
 
 
@@ -82,7 +91,7 @@ def _generate_cert_python(cert_path, key_path):
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
-    with open(key_path, "wb") as f:
+    with os.fdopen(os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
         f.write(key.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,
@@ -128,7 +137,28 @@ class _Client:
             try:
                 self.sock.sendall(data)
             except Exception:
-                pass
+                # Possibly half a line sent: the stream is unusable.
+                # handle() sees the shutdown and cleans up.
+                try:
+                    self.sock.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+
+    def _recv(self):
+        """Read what is available; None when that is no whole TLS record yet.
+
+        Shares the lock with send(): OpenSSL calls on one connection must
+        not overlap. Non-blocking, so a partial record cannot hold it.
+        """
+        with self._lock:
+            timeout = self.sock.gettimeout()
+            self.sock.setblocking(False)
+            try:
+                return self.sock.recv(16384)
+            except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
+                return None
+            finally:
+                self.sock.settimeout(timeout)
 
     def handle(self):
         """Read loop — runs in its own daemon thread."""
@@ -145,12 +175,17 @@ class _Client:
                 if not readable:
                     continue
                 try:
-                    chunk = self.sock.recv(16384)
+                    chunk = self._recv()
                 except Exception:
                     break
+                if chunk is None:
+                    continue
                 if not chunk:
                     break
                 self._buf += chunk
+                if len(self._buf) > MAX_LINE and b"\n" not in self._buf:
+                    log.warning("client %s: line too long, dropping" % self.client_id)
+                    break
                 while b"\n" in self._buf:
                     line, _, self._buf = self._buf.partition(b"\n")
                     self._dispatch(line.strip())
@@ -170,22 +205,26 @@ class _Client:
             _dbg("client %s: bad JSON: %r" % (self.client_id, line[:80]))
             return
         msg_type = obj.pop("type", None)
-        _dbg("client %s (addr=%s): msg type=%r chan=%r" % (
-            self.client_id, self.addr, msg_type, obj.get("channel", self.channel)))
+        _dbg("client %s (addr=%s): msg type=%r" % (self.client_id, self.addr, msg_type))
         if msg_type == "protocol_version":
             pass  # Accept any version
         elif msg_type == "join":
             self._do_join(obj.get("channel"), obj.get("connection_type", "slave"))
         elif msg_type == "generate_key":
-            key = str(random.randint(1000000, 9999999))
+            key = str(1000000 + secrets.randbelow(9000000))
             self.send({"type": "generate_key", "key": key})
         elif msg_type is not None and self.channel is not None:
             obj["type"] = msg_type
+            # NVDA ignores set_braille_info that does not say who sent it.
+            obj["origin"] = self.client_id
             self.server._relay(self, obj)
 
     def _do_join(self, channel, connection_type):
         if not channel:
             self.send({"type": "error", "message": "no_channel"})
+            return
+        if self.channel is not None:
+            self.send({"type": "error", "message": "already_joined"})
             return
         self.channel = channel
         self.connection_type = connection_type
@@ -291,8 +330,9 @@ class LocalRelayServer:
                 pass
             raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             raw.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            raw.bind(("", self.port))
         try:
+            if raw.family == socket.AF_INET:
+                raw.bind(("", self.port))
             raw.listen(10)
         except OSError as exc:
             log.error("Cannot bind to port %d: %s" % (self.port, exc))
@@ -333,7 +373,7 @@ class LocalRelayServer:
         try:
             conn.settimeout(HANDSHAKE_TIMEOUT)
             ssl_conn = ctx.wrap_socket(conn, server_side=True)
-            ssl_conn.settimeout(None)
+            ssl_conn.settimeout(SEND_TIMEOUT)
         except Exception as exc:
             log.warning("SSL handshake failed from %s: %s" % (addr, exc))
             try:

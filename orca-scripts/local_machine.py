@@ -736,7 +736,6 @@ class LocalMachine:
             _dbg("send_key: NO MAPPING for name=%r vk=%s ext=%s" % (
                 key_name, vk_code, extended))
             return
-        _dbg("send_key: %s %s" % ("press" if pressed else "release", key))
         if pressed:
             self._held_keys.add(key)
         else:

@@ -137,7 +137,7 @@ class TestIME:
     def test_ime_keys(self) -> None:
         assert keymap.vk_to_keysym(0x15) == 0xff31  # Hangul / Kana
         assert keymap.vk_to_keysym(0x19) == 0xff21  # Hanja / Kanji
-        assert keymap.vk_to_keysym(0x1C) == 0xff26  # Convert -> Henkan_Mode
+        assert keymap.vk_to_keysym(0x1C) == 0xff23  # Convert -> Henkan_Mode
         assert keymap.vk_to_keysym(0x1D) == 0xff22  # NonConvert -> Muhenkan
 
 

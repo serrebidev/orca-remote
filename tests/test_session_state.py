@@ -224,3 +224,68 @@ def test_single_characters_reach_the_host_speech_mirror():
     SpeechServer().speak_character("y")
 
     assert spoken == ["x", "a"]
+
+
+def test_switch_side_refuses_to_grab_the_keyboard_without_a_link():
+    mod = _load_remote_module()
+    for transport in (None, mock.Mock(connected=False)):
+        m = _master(mod)
+        m._focus_on_remote = False
+        m._transport = transport
+        m._enable_master_grab = mock.Mock()
+        m.switch_side()
+        assert m._focus_on_remote is False
+        m._enable_master_grab.assert_not_called()
+        m._say.assert_called_once_with("Orca Remote: not connected.")
+
+
+def test_shifted_symbol_is_forwarded_as_its_physical_key(monkeypatch):
+    mod = _load_remote_module()
+    m = _master(mod)
+    monkeypatch.setattr(
+        mod, "_mapped_keysym_on_key", lambda code, sym: 0x31 if (code, sym) == (10, 0x21) else 0,
+    )
+    assert m._on_keyboard_event(True, 10, 0x21, 0x01, "!") is True
+    # Shift let go first: the release arrives as plain "1".
+    assert m._on_keyboard_event(False, 10, 0x31, 0, "1") is True
+    assert _sent(m) == [(0x31, True), (0x31, False)]
+
+
+def test_braille_line_is_cut_to_the_peer_display_around_the_cursor():
+    mod = _load_remote_module()
+    m = _master(mod)
+    m._settings = {"role": "host"}
+    m._loop = object()
+    m._mirror_braille = True
+    m._sent_braille_info = True
+    m._last_outbound_braille = ("", -2)
+    m._peer_braille_cells = 40
+    line = "a" * 40 + "b" * 40 + "c" * 5
+    for cursor, letter, count in ((-1, "a", 40), (45, "b", 40), (84, "c", 5), (200, "c", 5)):
+        m._on_braille_emitted(line, cursor)
+        cells = m._schedule_send.call_args.args[0]["cells"]
+        assert cells == mod.braille_table.text_to_cells(letter * count)
+
+
+def test_damaged_settings_fall_back_and_a_failed_save_keeps_the_old_file(tmp_path, monkeypatch):
+    mod = _load_remote_module()
+    m = _master(mod)
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(mod, "_settings_path", lambda: str(path))
+    for damaged in (b"\xff\xfe", b'{"port": 1e999}', b'{"port": 70000}'):
+        path.write_bytes(damaged)
+        m._settings = dict(mod.DEFAULT_SETTINGS)
+        m._load_settings()
+        assert m._settings == mod.DEFAULT_SETTINGS
+
+    m._save_settings()
+    good = path.read_bytes()
+    if mod.os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
+    m._settings = {"key": object()}
+    try:
+        m._save_settings()
+    except TypeError:
+        pass
+    assert path.read_bytes() == good
+    assert [p.name for p in tmp_path.iterdir()] == ["settings.json"]

@@ -286,3 +286,23 @@ def test_legacy_install_then_uninstall_fresh_account_from_any_cwd(tmp_path):
     assert uninstall.returncode == 0, uninstall.stderr
     assert not (orca / "orca-customizations.py").exists()
     assert not list((orca / "orca-scripts").glob("*.py"))
+
+
+def test_legacy_reinstall_and_uninstall_keep_the_users_own_file(tmp_path):
+    env = {**os.environ, "XDG_DATA_HOME": str(tmp_path), "PYTHONUTF8": "1"}
+    custom = tmp_path / "orca" / "orca-customizations.py"
+    custom.parent.mkdir()
+    custom.write_text("# mine\n")
+
+    def run(script, *args):
+        subprocess.run([sys.executable, str(ROOT / script), *args], env=env, input="\n",
+                       text=True, check=True, stdout=subprocess.DEVNULL)
+
+    run("uninstall")  # never installed: nothing of ours to remove
+    assert custom.read_text() == "# mine\n"
+    run("install", "relay.example", "6837", "secret")
+    run("install", "relay.example", "6837", "secret")
+    if os.name == "posix":
+        assert custom.stat().st_mode & 0o777 == 0o600
+    run("uninstall")
+    assert custom.read_text() == "# mine\n"

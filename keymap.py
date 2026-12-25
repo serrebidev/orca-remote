@@ -59,11 +59,11 @@ _NAMED: dict[int, int] = {
     # ibus / fcitx triggers; mapping them lets a CJK-input user on a
     # Windows master drive the matching IME on a Linux slave.
     0x15: 0xff31,  # VK_HANGUL/KANA -> XK_Hangul / XK_Kanji_Bangou (same)
-    0x17: 0xff39,  # VK_JUNJA       -> XK_Hangul_Jeonja
+    0x17: 0xff38,  # VK_JUNJA       -> XK_Hangul_Jeonja
     0x18: 0xff37,  # VK_FINAL       -> XK_Codeinput (closest)
     0x19: 0xff21,  # VK_HANJA/KANJI -> XK_Kanji
     0x1B: 0xff1b,  # VK_ESCAPE      -> XK_Escape
-    0x1C: 0xff26,  # VK_CONVERT     -> XK_Henkan_Mode
+    0x1C: 0xff23,  # VK_CONVERT     -> XK_Henkan_Mode
     0x1D: 0xff22,  # VK_NONCONVERT  -> XK_Muhenkan
     0x1E: 0xff23,  # VK_ACCEPT      -> XK_Henkan
     0x1F: 0xff24,  # VK_MODECHANGE  -> XK_Romaji

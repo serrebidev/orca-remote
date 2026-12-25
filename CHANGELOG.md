@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.10.2 -- 2026-12-25
+
+### Fixed
+
+- Switching to the remote while not connected now says so. It used to
+  take the whole keyboard with nowhere to send the keys.
+- Shifted symbols such as ! and ? reach the remote on Wayland and with
+  the X11 grab turned off, not only during the X11 grab.
+- The "Trust this server?" prompt appears about a second after
+  connecting even if the relay never answers the close. Disconnecting
+  from such a relay no longer freezes Orca for many seconds.
+- One key without a mapping no longer turns off key injection for the
+  rest of the session. Media keys now work through xdotool.
+- Braille sent to the controller uses the correct computer braille
+  cells. Digits and most punctuation were wrong, and some characters
+  shared a cell. Lines wider than the controller's display are cut
+  around the cursor; NVDA used to discard them.
+- Pushing the clipboard while reconnecting reports "not connected"
+  instead of claiming it was sent.
+- Errors sent by the relay are spoken.
+- A damaged settings file no longer stops the extension from loading,
+  and a crash while saving no longer loses the settings.
+- After a drop, a link that had been working is retried quickly again.
+- Orca+Ctrl+R opens settings with Caps Lock on while controlling the
+  remote. The Hanja and Convert keys send the right key.
+- New connection codes come from a secure random source.
+
+Legacy plugin and built-in relay:
+
+- **Security:** the debug log no longer records the channel key or the
+  keys you type on the remote. Delete an old
+  `~/.local/share/orca/orca-remote-debug.log`; it may hold passwords.
+- **Security:** the relay's private key and the installed plugin file,
+  which holds the channel key, are readable only by you.
+- A dropped connection gives the keyboard back. It stayed grabbed.
+- Auto-connect keeps trying when the network is not ready or the link
+  drops.
+- Shifted symbols are forwarded, and speech is sent as text NVDA reads
+  normally instead of letter by letter.
+- Reinstalling no longer replaces the backup of your own
+  `orca-customizations.py`, and uninstalling leaves your file alone.
+- One stalled or misbehaving client no longer blocks the others on the
+  relay, and braille display sizes reach the controlled machine.
+
 ## 0.10.1 -- 2026-12-25
 
 ### Fixed

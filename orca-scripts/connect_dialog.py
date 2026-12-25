@@ -5,7 +5,7 @@ Mirrors the NVDA Remote connect dialog with all the same fields and options,
 plus a server-type sub-option (host locally vs. use a remote relay server).
 """
 
-import random
+import secrets
 import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GLib
@@ -57,7 +57,7 @@ class ConnectDialog:
 
     def _generate_key(self, button):
         """Generate a random 7-digit connection code (same format as NVDA Remote)."""
-        key = str(random.randint(1000000, 9999999))
+        key = str(1000000 + secrets.randbelow(9000000))
         self.key_entry.set_text(key)
 
     def _on_server_type_changed(self, button):

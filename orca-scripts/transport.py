@@ -240,10 +240,11 @@ class ConnectorThread(threading.Thread):
 			try:
 				self.connector.run()
 			except socket.error:
-				time.sleep(self.connect_delay)
-				continue
-			else:
-				time.sleep(self.connect_delay)
+				pass
+			except Exception:
+				# Anything else ended this thread, and with it reconnecting.
+				log.exception("connection attempt failed")
+			time.sleep(self.connect_delay)
 		log.info("Ending control connector thread %s" % self.name)
 
 def clear_queue(queue):

@@ -31,8 +31,12 @@ class TestAsciiTable:
         assert braille_table.text_to_cells(" ") == [0x00]
 
     def test_digit(self) -> None:
-        # '1' = dot 1 = 0x01 (BRF computer braille uses same as 'a')
-        assert braille_table.text_to_cells("1") == [0x01]
+        # '1' = dot 2: computer braille lowers digits to tell them from a-j.
+        assert braille_table.text_to_cells("1") == [0x02]
+
+    def test_every_character_has_its_own_cell(self) -> None:
+        printable = "".join(map(chr, range(0x20, 0x7f)))
+        assert len(set(braille_table.text_to_cells(printable))) == len(printable)
 
 
 class TestUnicodeBraillePassthrough:

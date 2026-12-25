@@ -63,7 +63,7 @@ class TestClipboardPush:
     def test_falls_back_to_gtk_when_the_controller_returns_nothing(self):
         mod = _load_remote_module()
         instance = _instance(mod)
-        instance._transport = object()
+        instance._transport = mock.Mock(connected=True)
         instance.controller = mock.Mock()
         instance.controller.get_clipboard_text.return_value = ""
         clipboard = _FakeClipboard("text from gtk")
@@ -80,7 +80,7 @@ class TestClipboardPush:
     def test_still_reports_an_empty_clipboard(self):
         mod = _load_remote_module()
         instance = _instance(mod)
-        instance._transport = object()
+        instance._transport = mock.Mock(connected=True)
         instance.controller = mock.Mock()
         instance.controller.get_clipboard_text.return_value = ""
 
@@ -93,7 +93,7 @@ class TestClipboardPush:
     def test_controller_text_wins_when_present(self):
         mod = _load_remote_module()
         instance = _instance(mod)
-        instance._transport = object()
+        instance._transport = mock.Mock(connected=True)
         instance.controller = mock.Mock()
         instance.controller.get_clipboard_text.return_value = "controller text"
 

@@ -16,6 +16,8 @@ import types
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG_NAME = "orca_remote_transport_test"
@@ -308,3 +310,62 @@ class TestRemoteTransportStop:
 
         asyncio.run(start_then_stop())
         assert remote._task is None
+
+
+def test_untrusted_relay_that_ignores_tls_close_still_prompts(monkeypatch):
+    transport_mod = _load_transport_module()
+    monkeypatch.setattr(transport_mod, "_CLOSE_TIMEOUT", 0.05)
+    writer = FakeWriter()
+    writer.get_extra_info = FakeFingerprintWriter(FakeSSLObject(b"cert")).get_extra_info
+    writer.close = mock.Mock()
+    writer.transport = mock.Mock()
+
+    async def run():
+        async def never():
+            await asyncio.Event().wait()
+        writer.wait_closed = never
+        monkeypatch.setattr(
+            transport_mod.asyncio, "open_connection",
+            mock.AsyncMock(return_value=(None, writer)),
+        )
+        remote = transport_mod.RemoteTransport(
+            host="example.invalid", port=6837, channel="key", fingerprint="",
+            connection_type="master", on_message=_noop_message,
+        )
+        with pytest.raises(transport_mod.FingerprintMismatch):
+            await asyncio.wait_for(remote._connect_and_read(), timeout=2)
+
+    asyncio.run(run())
+    writer.transport.abort.assert_called_once()
+
+
+@pytest.mark.parametrize("stable,expected", [(0.0, [1, 1, 1]), (99.0, [1, 2, 4])])
+def test_backoff_starts_over_only_after_a_link_that_lasted(monkeypatch, stable, expected):
+    transport_mod = _load_transport_module()
+    monkeypatch.setattr(transport_mod, "_STABLE_LINK", stable)
+    monkeypatch.setattr(transport_mod, "_BACKOFF_SCHEDULE", (1, 2, 4))
+    remote = transport_mod.RemoteTransport(
+        host="example.invalid", port=6837, channel="key", fingerprint="aa",
+        connection_type="master", on_message=_noop_message,
+    )
+    delays = []
+
+    async def link():
+        remote._connected_at = transport_mod.time.monotonic()
+        raise ConnectionResetError
+
+    async def fake_wait_for(awaitable, timeout):
+        awaitable.close()
+        delays.append(round(timeout))
+        if len(delays) == 3:
+            remote._stop_event.set()
+        raise asyncio.TimeoutError
+
+    async def run():
+        remote._stop_event = asyncio.Event()
+        remote._connect_and_read = link
+        monkeypatch.setattr(transport_mod.asyncio, "wait_for", fake_wait_for)
+        await remote._run()
+
+    asyncio.run(run())
+    assert delays == expected

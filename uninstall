@@ -12,6 +12,15 @@ def remove_if_exists(path):
         return False
 
 
+def is_ours(path):
+    """True when *path* is Orca Remote's own plugin file, not the user's."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return "YOUR_NVDAREMOTE_SERVER_ADDRESS" in f.read()
+    except FileNotFoundError:
+        return False
+
+
 def main():
     # The orca-scripts glob below is relative to this checkout.
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -20,9 +29,13 @@ def main():
     customizations_path = os.path.join(orca_folder, "orca-customizations.py")
     backup_path = os.path.join(orca_folder, "orca-customizations-backup.py")
 
-    removed_customizations = remove_if_exists(customizations_path)
+    removed_customizations = is_ours(customizations_path) and remove_if_exists(customizations_path)
+    if is_ours(backup_path):
+        os.remove(backup_path)  # older installers backed up our own file
 
-    if os.path.exists(backup_path):
+    if os.path.exists(customizations_path):
+        print("Kept orca-customizations.py: it is not Orca Remote's.")
+    elif os.path.exists(backup_path):
         os.rename(backup_path, customizations_path)
         print("Restored previous orca-customizations.py backup.")
     elif removed_customizations:

@@ -43,6 +43,13 @@ def make_orca_customizations(destfile, nvda_remote_host=None, nvda_remote_port=N
         )
     with open(destfile, "w") as f2:
         f2.write(customizations)
+    os.chmod(destfile, 0o600)  # it can hold the channel key
+
+
+def is_ours(path):
+    """True when *path* is Orca Remote's own plugin file, not the user's."""
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return "YOUR_NVDAREMOTE_SERVER_ADDRESS" in f.read()
 
 
 def orca_data_folder():
@@ -62,7 +69,8 @@ def main():
     os.makedirs(orca_folder, exist_ok=True)
 
     customizations_path = os.path.join(orca_folder, "orca-customizations.py")
-    if os.path.exists(customizations_path):
+    # Reinstalling must not replace the user's backup with our own file.
+    if os.path.exists(customizations_path) and not is_ours(customizations_path):
         print("Backing up your orca-customizations...")
         shutil.copy(customizations_path, "%s/orca-customizations-backup.py" % orca_folder)
 

@@ -13,7 +13,7 @@ debugging, see [troubleshooting.md](troubleshooting.md).
 | `transport.py` | Single-channel asyncio TLS client with fingerprint pin, reconnect backoff, write-buffer backpressure guard. |
 | `protocol.py` | NVDA Remote v2.x wire (newline-JSON), message constants, encode/decode helpers. |
 | `keymap.py` | Windows VK → X11 keysym table. Pure data + lookup. |
-| `braille_table.py` | US computer braille ASCII → cell byte table + Unicode braille block passthrough. |
+| `braille_table.py` | 8-dot North American computer braille ASCII → cell byte table + Unicode braille block passthrough. |
 | `inject.py` | Host-side key injection backends: RemoteDesktop portal, ydotool, xdotool. Owns a FIFO worker thread. |
 | `settings_dialog.py` | Non-blocking Gtk dialog for relay host / port / channel / fingerprint / role. |
 | `__init__.py` | Package entry point. Also carries the literal metadata released Orca reads by parsing this file, so it must stay a real `Extension` subclass rather than a re-export. |
@@ -252,7 +252,7 @@ per reason per session (`_log_speak_ignored`): "the peer sends nothing"
 and "we dropped everything" are otherwise indistinguishable from the
 user's chair.
 
-### US computer braille for outbound mirroring
+### North American computer braille for outbound mirroring
 
 We need NVDA's braille viewer to show legible content. NVDA Remote
 v2.x's `display` carries raw cell bytes; we have a TEXT string

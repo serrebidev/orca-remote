@@ -69,6 +69,9 @@ def resolve_keysym(keysym: int) -> "tuple[str | None, int | None]":
         from gi.repository import Gdk  # pylint: disable=import-outside-toplevel
 
         name = Gdk.keyval_name(keysym) or None
+        if name and keysym >> 16 == 0x1008 and not name.startswith("XF86"):
+            # GDK drops the prefix; xdotool ignores the short name.
+            name = "XF86" + name
         display = Gdk.Display.get_default()
         if display is not None:
             keymap = Gdk.Keymap.get_for_display(display)
@@ -360,6 +363,10 @@ class KeyInjector:
             backend for backend in order
             if self._usable(backend, name, evdev)
         ]
+        if not usable and any(self._available(backend) for backend in order):
+            # Only this key is unmappable: drop it, keep the backend.
+            self._log(f"key injection: no mapping for keysym 0x{keysym:x}")
+            return True
         if not usable:
             self._fail_once(
                 "no external backend available on this session "
@@ -384,15 +391,18 @@ class KeyInjector:
             self._log(
                 f"key injection: {backend} failed; not trying it again this session"
             )
-        return False
+        return any(self._available(backend) for backend in order)
 
     def _usable(self, backend: str, name: "str | None", evdev: "int | None") -> bool:
+        if (backend == "xdotool" and not name) or (backend == "ydotool" and not evdev):
+            return False
+        return self._available(backend)
+
+    def _available(self, backend: str) -> bool:
         if backend in self._failed:
             return False
-        if backend == "xdotool":
-            return bool(name) and shutil.which("xdotool") is not None
-        if backend == "ydotool":
-            return bool(evdev) and shutil.which("ydotool") is not None
+        if backend != "portal":
+            return shutil.which(backend) is not None
         # The portal needs only the session bus; the first call tells us
         # whether it exists and whether the user grants keyboard access.
         return not (self._portal.denied or self._portal.unavailable)

@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import socket
 import ssl
+import time
 from typing import Awaitable, Callable
 
 from . import protocol
@@ -46,6 +47,13 @@ _MAX_WRITE_BUFFER: int = 256 * 1024
 # An unreachable relay otherwise holds the TCP connect for minutes
 # (the kernel's SYN retries) before the backoff loop gets a turn.
 _CONNECT_TIMEOUT: float = 15.0
+
+# Orca's main thread waits on stop(), so closing has to be quick.
+_CLOSE_TIMEOUT: float = 1.0
+
+# Seconds a link must last before the reconnect backoff starts over. A
+# relay that turns us away at once must not be retried every second.
+_STABLE_LINK: float = 10.0
 
 
 class FingerprintMismatch(Exception):
@@ -117,6 +125,20 @@ def _peer_fingerprint(writer: asyncio.StreamWriter) -> str:
     return hashlib.sha256(der).hexdigest()
 
 
+async def _close_writer(writer: asyncio.StreamWriter) -> None:
+    """Close, flushing what is buffered, without trusting the peer to answer.
+
+    A relay that never acknowledges the TLS close holds wait_closed()
+    for 30 seconds, and a broken link makes it raise.
+    """
+
+    writer.close()
+    try:
+        await asyncio.wait_for(writer.wait_closed(), timeout=_CLOSE_TIMEOUT)
+    except Exception:  # pylint: disable=broad-except
+        writer.transport.abort()
+
+
 class RemoteTransport:
     """Single-channel TLS client for the NVDA Remote wire.
 
@@ -151,6 +173,7 @@ class RemoteTransport:
         self._stop_event: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
         self._writer: asyncio.StreamWriter | None = None
+        self._connected_at: float | None = None
 
         # Cumulative count of outbound frames dropped because the
         # writer's pending buffer was over _MAX_WRITE_BUFFER. Surfaced
@@ -243,9 +266,9 @@ class RemoteTransport:
         attempt = 0
         assert self._stop_event is not None
         while not self._stop_event.is_set():
+            self._connected_at = None
             try:
                 await self._connect_and_read()
-                attempt = 0  # clean close -> reset backoff
             except FingerprintMismatch as error:
                 # Don't retry on a fingerprint mismatch -- the user
                 # has to update the setting first. Surface the actual
@@ -259,6 +282,11 @@ class RemoteTransport:
 
             if self._stop_event.is_set():
                 return
+            if (
+                self._connected_at is not None
+                and time.monotonic() - self._connected_at >= _STABLE_LINK
+            ):
+                attempt = 0  # it worked until now, so retry quickly
             delay = _BACKOFF_SCHEDULE[min(attempt, len(_BACKOFF_SCHEDULE) - 1)]
             attempt += 1
             self._on_status(f"reconnecting in {delay:.0f}s")
@@ -293,15 +321,14 @@ class RemoteTransport:
         # for the user.
         actual_fp = _peer_fingerprint(writer)
         if not self._expected_fp:
-            writer.close()
-            await writer.wait_closed()
+            await _close_writer(writer)
             raise FingerprintMismatch(expected="(unset)", actual=actual_fp)
         if actual_fp != self._expected_fp:
-            writer.close()
-            await writer.wait_closed()
+            await _close_writer(writer)
             raise FingerprintMismatch(expected=self._expected_fp, actual=actual_fp)
 
         self._writer = writer
+        self._connected_at = time.monotonic()
         try:
             self._on_status("connected; joining channel")
 
@@ -339,8 +366,4 @@ class RemoteTransport:
             try:
                 self._on_disconnected()
             finally:
-                try:
-                    writer.close()
-                    await writer.wait_closed()
-                except Exception:  # pylint: disable=broad-except
-                    pass
+                await _close_writer(writer)

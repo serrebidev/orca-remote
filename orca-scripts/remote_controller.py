@@ -258,6 +258,8 @@ class RemoteController:
     # ---- Incoming Speech & Audio ----
 
     def _on_remote_speak(self, sequence=None, priority=None, **kwargs):
+        if self.transport.connection_type != "master":
+            return  # another controlled machine on the channel
         self.local_machine.speak(sequence=sequence, priority=priority)
 
     def _on_remote_cancel(self, **kwargs):
@@ -283,8 +285,8 @@ class RemoteController:
         if pressed is None:
             _dbg("_on_remote_key: pressed is None, dropping (kwargs=%s)" % kwargs)
             return
-        _dbg("_on_remote_key: name=%r vk=%s ext=%s pressed=%s" % (
-            key_name, vk_code, extended, pressed))
+        if self.transport.connection_type != "slave":
+            return  # another controller's keys are not meant for us
         self.local_machine.send_key(
             key_name=key_name, pressed=pressed, modifiers=modifiers,
             vk_code=vk_code, scan_code=scan_code, extended=extended,

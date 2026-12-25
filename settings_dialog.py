@@ -17,7 +17,7 @@ GLib loop until the local user clicked something.
 
 from __future__ import annotations
 
-import random
+import secrets
 import time
 from typing import Any, Callable, Optional
 
@@ -82,7 +82,7 @@ def build_about_dialog(version: str) -> Gtk.Dialog:
     content.pack_start(heading, False, False, 0)
 
     description = Gtk.Label(
-        label="NVDA-Remote-compatible remote access for Orca.\nMIT license.\n\nAuthor: serrebidev."
+        label="NVDA-Remote-compatible remote access for Orca.\nLGPL-2.1-or-later.\n\nAuthor: serrebidev."
     )
     description.set_xalign(0.0)
     description.set_selectable(True)
@@ -278,7 +278,7 @@ def _add_channel_row(
     button.get_accessible().set_name("Generate channel key")
 
     def _on_generate(_button: Gtk.Button) -> None:
-        entry.set_text(str(random.randint(1000000, 9999999)))
+        entry.set_text(str(1000000 + secrets.randbelow(9000000)))
         entry.grab_focus()
 
     button.connect("clicked", _on_generate)

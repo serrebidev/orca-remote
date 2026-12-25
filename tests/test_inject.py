@@ -238,3 +238,16 @@ class TestRemoteSynthSelection:
         assert instance._synth(0x61, True)
         instance.controller.synthesize_key_event.assert_called_once_with(0x61, pressed=True)
         instance._injector.send.assert_not_called()
+
+
+def test_one_unmappable_key_does_not_exhaust_the_injector(monkeypatch):
+    mod = _load_inject()
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setattr(mod.shutil, "which", lambda name: name if name == "ydotool" else None)
+    injector, _log = _injector(mod)
+    injector._portal.unavailable = True
+
+    assert injector._dispatch(0x1008ff14, True, "XF86AudioPlay", None)
+    injector._send_ydotool.assert_not_called()
+    assert injector._dispatch(0x61, True, "a", 30)
+    injector._send_ydotool.assert_called_once_with(30, True)

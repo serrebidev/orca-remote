@@ -74,3 +74,41 @@ def test_silent_peer_does_not_block_other_clients():
             silent.close()
     finally:
         server.stop()
+
+
+def test_relay_names_the_sender_and_protects_its_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    mod = _load()
+    port = _free_port()
+    server = mod.LocalRelayServer(port)
+    server.start()
+    try:
+        _wait_listening(port, time.monotonic() + 15)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        peers = []
+        for kind in ("slave", "master"):
+            tls = ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=3))
+            stream = tls.makefile("rwb")
+            stream.write(json.dumps(
+                {"type": "join", "channel": "t", "connection_type": kind},
+            ).encode() + b"\n")
+            stream.flush()
+            peers.append((tls, stream, json.loads(stream.readline())))
+        slave, master = peers[0][1], peers[1][1]
+        master_id = json.loads(slave.readline())["client"]["id"]
+        # Larger than one TLS record, so the relay has to reassemble it.
+        text = "x" * 100_000
+        master.write(json.dumps({"type": "set_clipboard_text", "text": text}).encode() + b"\n")
+        master.flush()
+        assert json.loads(slave.readline()) == {
+            "type": "set_clipboard_text", "text": text, "origin": master_id,
+        }
+        key = tmp_path / ".local/share/orca/orca-remote-key.pem"
+        if mod.os.name == "posix":
+            assert key.stat().st_mode & 0o777 == 0o600
+        for tls, _stream, _joined in peers:
+            tls.close()
+    finally:
+        server.stop()

@@ -133,6 +133,28 @@ def _key_to_vk(keyval_name):
     """Return (vk_code, scan_code, extended) for a Gdk keyval_name, or None."""
     return _X11_TO_VK.get(keyval_name)
 
+def _key_to_vk_by_keycode(event_self):
+    """Look up the physical key when its shifted name has no VK code.
+
+    Shift+1 is reported as "exclam"; the key is "1", and Shift is
+    forwarded separately. Kept in step with remote.py.
+    """
+    try:
+        import gi
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk
+        keymap = Gdk.Keymap.get_for_display(Gdk.Display.get_default())
+        found, keys, keyvals = keymap.get_entries_for_keycode(event_self.hw_code)
+        if not found or event_self.id not in keyvals:
+            return None
+        for key, keyval in zip(keys, keyvals):
+            info = _key_to_vk(Gdk.keyval_name(keyval)) if key.level < 2 else None
+            if info is not None:
+                return info
+    except Exception:
+        pass
+    return None
+
 # ---- Transport Setup ----
 
 mySerializer = JSONSerializer()
@@ -194,24 +216,15 @@ controller = RemoteController(transport, speech_callback=_speak_message)
 # (Orca+Alt+PageUp).
 
 if ORCA_REMOTE_AUTO_CONNECT:
-    def try_run_thread():
-        try:
-            transport.run()
-        except Exception:
-            # Orca daemonizes, so a print here is lost; keep the
-            # traceback where the rest of the plugin logs live.
-            _dbg("transport thread crashed:\n%s" % traceback.format_exc())
-
     def _log_transport_connected():
-        _dbg("transport connected: %s channel=%r" % (
-            transport.address, transport.channel))
+        _dbg("transport connected: %s" % (transport.address,))
 
     transport.callback_manager.register_callback(
         'transport_connected', _log_transport_connected)
 
-    t = threading.Thread(target=try_run_thread)
-    t.daemon = True
-    t.start()
+    # The connector thread retries; transport.run() alone gave up for good
+    # when the network was not ready yet or the link dropped.
+    transport.reconnector_thread.start()
 
 # ---- Patch Orca Speech Functions (Slave: forward local speech to remote) ----
 
@@ -264,11 +277,7 @@ def my_speak(self, text, acss, **kw):
         if _want_cancel:
             transport.send(type="cancel")
             _want_cancel = False
-        expanded = _expand_single_character(text)
-        if expanded != text:
-            transport.send(type="speak", sequence=[expanded])
-        else:
-            transport.send(type="speak", sequence=text)
+        transport.send(type="speak", sequence=[_expand_single_character(text)])
     return old_speak(self, text, acss, **kw)
 
 def my_speak_character(self, character, acss=None, *args, **kw):
@@ -542,7 +551,6 @@ try:
         try:
             from local_machine import is_injected_event
             if is_injected_event(event_self.id, event_self.is_pressed_key()):
-                _dbg("passthrough injected keysym=%d" % event_self.id)
                 return False
         except Exception:
             pass
@@ -550,8 +558,6 @@ try:
         event_key_id = _get_event_key_id(event_self)
         if not event_self.is_pressed_key() and event_key_id in _direct_shortcut_keys_down:
             _direct_shortcut_keys_down.discard(event_key_id)
-            _dbg("consumed release for direct Orca Remote shortcut key=%r"
-                 % getattr(event_self, "keyval_name", ""))
             return True
 
         shortcut = _get_remote_shortcut_match(event_self)
@@ -565,7 +571,6 @@ try:
         if not controller.controlling_remote:
             return _original_process_key(event_self)
 
-        _dbg("_patched_process_key: in REMOTE mode")
         # By this point any local Orca Remote management shortcut has
         # already been handled above. Everything else gets forwarded.
         key_name = event_self.keyval_name if hasattr(event_self, 'keyval_name') else ""
@@ -586,9 +591,8 @@ try:
 
         # Forward all other keys to NVDA in NVDA Remote VK-code format
         pressed = event_self.is_pressed_key()
-        vk_info = _key_to_vk(key_name)
-        _dbg("REMOTE key: name=%r pressed=%s vk=%s connected=%s" % (
-            key_name, pressed, vk_info, controller.transport.connected))
+        # Never log keys: they include passwords typed on the remote.
+        vk_info = _key_to_vk(key_name) or _key_to_vk_by_keycode(event_self)
         if vk_info is not None:
             vk_code, scan_code, extended = vk_info
             controller.transport.send(
@@ -629,11 +633,30 @@ def _update_keyboard_grab():
 def _toggle_remote_control(script=None, inputEvent=None):
     """Toggle between controlling local Orca and remote NVDA.
     Gesture: Orca+Alt+Tab (mirrors NVDA Remote's F11)"""
+    if not controller.controlling_remote and not controller.transport.connected:
+        # Grabbing the keyboard now would send every key nowhere.
+        _speak_message("Not connected")
+        return True
     controller.toggle_control()
     _dbg("toggle_remote_control: now controlling_remote=%s transport.connected=%s" % (
         controller.controlling_remote, controller.transport.connected))
     _update_keyboard_grab()
     return True
+
+def _connection_lost_idle_cb():
+    _forwarded_keys_down.clear()
+    _update_keyboard_grab()
+    return False
+
+
+def _on_connection_lost():
+    # Runs on the transport thread, after the controller went back to
+    # local. Without this the keyboard stayed grabbed on a dead link.
+    from gi.repository import GLib
+    GLib.idle_add(_connection_lost_idle_cb)
+
+
+transport.callback_manager.register_callback('transport_disconnected', _on_connection_lost)
 
 _local_server = None
 
@@ -694,10 +717,11 @@ def _show_connect_dialog(script=None, inputEvent=None):
 
     try:
         from connect_dialog import ConnectDialog
+        configured = ORCA_REMOTE_AUTO_CONNECT
         dialog = ConnectDialog(
-            default_host=YOUR_NVDAREMOTE_SERVER_ADDRESS,
+            default_host=YOUR_NVDAREMOTE_SERVER_ADDRESS if configured else "",
             default_port=str(YOUR_NVDAREMOTE_SERVER_PORT),
-            default_key=YOUR_NVDAREMOTE_KEY,
+            default_key=YOUR_NVDAREMOTE_KEY if configured else "",
         )
         dialog.run_threadsafe(_do_connect)
     except Exception:
